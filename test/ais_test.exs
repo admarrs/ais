@@ -443,8 +443,10 @@ defmodule ExAIS.AisTest do
   # Fixtures for types 2, 11, 13 and 15 were generated with pyais 3.3.1 and cross-checked
   # against ITU-R M.1371-6 (Feb 2026): Table 58/A7-3.1 (type 2 = type 1 layout), A7-3.9
   # (type 11 = type 4 layout), A7-3.11 (type 13 = type 7 layout) and Table 64 (type 15).
-  # pyais `encode_dict` emits ids 1/4/7 for types 2/11/13, so the id character and the
-  # checksum of those sentences were corrected by hand; pyais then decodes them as 2/11/13.
+  # Types 2, 11 and 13 share the bit layout of 1, 4 and 7, so they only prove the dispatch.
+  # Sentences were encoded with pyais `encode_dict` using the `msg_type` key (the `type` key
+  # yields ids 1/4/7) and `sentence_type="VDM"`. Type 15 layouts that pyais cannot encode
+  # (variable length) were truncated from a full encoding to the Table 64 bit length.
   describe "decode previously uncovered standard message types" do
     defp decode_sentence!(sentence) do
       {:ok, nmea} = NMEA.parse(sentence)
