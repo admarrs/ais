@@ -440,6 +440,140 @@ defmodule ExAIS.AisTest do
     end
   end
 
+  # Fixtures for types 2, 11, 13 and 15 were generated with pyais 3.3.1 and cross-checked
+  # against ITU-R M.1371-6 (Feb 2026): Table 58/A7-3.1 (type 2 = type 1 layout), A7-3.9
+  # (type 11 = type 4 layout), A7-3.11 (type 13 = type 7 layout) and Table 64 (type 15).
+  # pyais `encode_dict` emits ids 1/4/7 for types 2/11/13, so the id character and the
+  # checksum of those sentences were corrected by hand; pyais then decodes them as 2/11/13.
+  describe "decode previously uncovered standard message types" do
+    defp decode_sentence!(sentence) do
+      {:ok, nmea} = NMEA.parse(sentence)
+      {:ok, attr} = Ais.parse(nmea.payload, nmea.padding)
+      attr
+    end
+
+    test "decode class 2" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,25M:Ih001so?d`0E`Ah3RBnt2000,0*66")
+
+      assert attr.msg_type == 2
+      assert attr.mmsi == "366123456"
+      assert attr.repeat_indicator == 0
+      assert attr.nav_status == 0
+      assert attr.rot == 0
+      assert attr.sog == 12.3
+      assert attr.position_accuracy == 1
+      assert attr.longitude == -122.4
+      assert attr.latitude == 37.8
+      assert attr.cog == 90.5
+      assert attr.true_heading == 91
+      assert attr.time_stamp == 30
+      assert attr.special_maneuvre_indicator == 0
+      assert attr.raim_flag == 1
+      assert attr.communication_state == 0
+    end
+
+    test "decode class 11" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,;03OviQvc4:DNo?d`0E`Ah100000,0*67")
+
+      assert attr.msg_type == 11
+      assert attr.mmsi == "3669702"
+      assert attr.repeat_indicator == 0
+      assert attr.utc_year == 2026
+      assert attr.utc_month == 12
+      assert attr.utc_day == 8
+      assert attr.utc_hour == 10
+      assert attr.utc_minute == 20
+      assert attr.utc_second == 30
+      assert attr.position_accuracy == 1
+      assert attr.longitude == -122.4
+      assert attr.latitude == 37.8
+      assert attr.type_of_electronic_position_fixing_device == 1
+      assert attr.raim_flag == 0
+      assert attr.communication_state == 0
+    end
+
+    test "decode class 13 with one acknowledged destination" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,=5M:Ih0n9`@1,0*0E")
+
+      assert attr.msg_type == 13
+      assert attr.mmsi == "366123456"
+      assert attr.id_1 == 227_123_456
+      assert attr.seq_1 == 1
+      refute Map.has_key?(attr, :id_2)
+    end
+
+    test "decode class 13 with four acknowledged destinations" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,=5M:Ih0n9`@1=RG37SHdRkdn<m=D,0*46")
+
+      assert attr.msg_type == 13
+      assert attr.mmsi == "366123456"
+      assert attr.id_1 == 227_123_456
+      assert attr.seq_1 == 1
+      assert attr.id_2 == 227_111_111
+      assert attr.seq_2 == 2
+      assert attr.id_3 == 227_222_222
+      assert attr.seq_3 == 3
+      assert attr.id_4 == 227_333_333
+      assert attr.seq_4 == 0
+    end
+
+    test "decode class 15 with one station and one message" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,?5M:Ih0n9`@0<00,0*31")
+
+      assert attr.msg_type == 15
+      assert attr.mmsi == "366123456"
+      assert attr.destination_id_1 == 227_123_456
+      assert attr.msg_type_1 == 3
+      assert attr.slot_offset_1 == 0
+      refute Map.has_key?(attr, :msg_type_1_2)
+      refute Map.has_key?(attr, :destination_id_2)
+    end
+
+    test "decode class 15 with one station and two messages" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,?5M:Ih0n9`@0<0`50D0,4*14")
+
+      assert attr.msg_type == 15
+      assert attr.mmsi == "366123456"
+      assert attr.destination_id_1 == 227_123_456
+      assert attr.msg_type_1 == 3
+      assert attr.slot_offset_1 == 10
+      assert attr.msg_type_1_2 == 5
+      assert attr.slot_offset_1_2 == 20
+      refute Map.has_key?(attr, :destination_id_2)
+    end
+
+    test "decode class 15 with two stations and one message each" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,?5M:Ih0n9`@0<0`0003I6rdA@7P,2*6F")
+
+      assert attr.msg_type == 15
+      assert attr.mmsi == "366123456"
+      assert attr.destination_id_1 == 227_123_456
+      assert attr.msg_type_1 == 3
+      assert attr.slot_offset_1 == 10
+      # Message ID1.2 and slot offset 1.2 are set to zero for this layout (Table 64)
+      assert attr.msg_type_1_2 == 0
+      assert attr.slot_offset_1_2 == 0
+      assert attr.destination_id_2 == 227_654_321
+      assert attr.msg_type_2 == 5
+      assert attr.slot_offset_2 == 30
+    end
+
+    test "decode class 15 with two stations and three messages" do
+      attr = decode_sentence!("!AIVDM,1,1,,A,?5M:Ih0n9`@0<0`50D3I6rdDP7P,2*0B")
+
+      assert attr.msg_type == 15
+      assert attr.mmsi == "366123456"
+      assert attr.destination_id_1 == 227_123_456
+      assert attr.msg_type_1 == 3
+      assert attr.slot_offset_1 == 10
+      assert attr.msg_type_1_2 == 5
+      assert attr.slot_offset_1_2 == 20
+      assert attr.destination_id_2 == 227_654_321
+      assert attr.msg_type_2 == 18
+      assert attr.slot_offset_2 == 30
+    end
+  end
+
   defp six_bit_encode(bits) do
     for <<value::6 <- bits>>, into: "" do
       encoded = if value < 40, do: value + 48, else: value + 56
