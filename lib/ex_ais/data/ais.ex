@@ -4,9 +4,17 @@ defmodule ExAIS.Data.Ais do
   """
 
   require Logger
+  import Bitwise, only: [<<<: 2]
 
   alias ExAIS.Data.Decoders
   alias ExAIS.Data.SixBit, as: SixBit
+
+  # Types 22/23 coordinates are in 1/10 minute. The "not available" values are
+  # 181 degrees (longitude) and 91 degrees (latitude) in those units:
+  # 181 * 60 * 10 and 91 * 60 * 10 (the short form shared with type 17).
+  @coordinate_tenths_per_degree 600
+  @lon_unavailable 108_600
+  @lat_unavailable 54_600
 
   @doc """
   Parse an AIS payload.
@@ -801,11 +809,10 @@ defmodule ExAIS.Data.Ais do
   # !AIVDM,1,1,,B,F030pD22N2P5iQAoR;H6SQ010000,0*7F
   defp parse_message(msg_type, payload) when msg_type == 22 do
     <<repeat_indicator::2, id::30, spare1::2, channel_a::12, channel_b::12, tx_rx::4, power::1,
-      ne_lon::integer-signed-size(18), ne_lat::integer-signed-size(17),
-      sw_lon::integer-signed-size(18), sw_lat::integer-signed-size(17), addressed::1,
-      channel_a_band::1, channel_b_band::1, zone_size::3, spare2::23>> = payload
+      ne_lon::18, ne_lat::17, sw_lon::18, sw_lat::17, addressed::1, channel_a_band::1,
+      channel_b_band::1, zone_size::3, spare2::23>> = payload
 
-    %{
+    attributes = %{
       repeat_indicator: repeat_indicator,
       id: id,
       spare1: spare1,
@@ -813,16 +820,31 @@ defmodule ExAIS.Data.Ais do
       channel_b: channel_b,
       tx_rx: tx_rx,
       power: power,
-      ne_lon: ne_lon / 600_000.0,
-      ne_lat: ne_lat / 600_000.0,
-      sw_lon: sw_lon / 600_000.0,
-      sw_lat: sw_lat / 600_000.0,
       addressed: addressed,
       channel_a_band: channel_a_band,
       channel_b_band: channel_b_band,
       zone_size: zone_size,
       spare2: spare2
     }
+
+    coordinates =
+      case addressed do
+        0 ->
+          %{
+            ne_lon: signed_coordinate(ne_lon, 18, @lon_unavailable),
+            ne_lat: signed_coordinate(ne_lat, 17, @lat_unavailable),
+            sw_lon: signed_coordinate(sw_lon, 18, @lon_unavailable),
+            sw_lat: signed_coordinate(sw_lat, 17, @lat_unavailable)
+          }
+
+        1 ->
+          %{
+            destination_a_id: (ne_lon <<< 12) + div(ne_lat, 32),
+            destination_b_id: (sw_lon <<< 12) + div(sw_lat, 32)
+          }
+      end
+
+    Map.merge(attributes, coordinates)
   end
 
   # Group assignment command
@@ -838,10 +860,10 @@ defmodule ExAIS.Data.Ais do
       repeat_indicator: repeat_indicator,
       mmsi: user_id,
       spare1: spare1,
-      ne_lon: ne_lon / 600_000.0,
-      ne_lat: ne_lat / 600_000.0,
-      sw_lon: sw_lon / 600_000.0,
-      sw_lat: sw_lat / 600_000.0,
+      ne_lon: signed_coordinate(ne_lon, 18, @lon_unavailable),
+      ne_lat: signed_coordinate(ne_lat, 17, @lat_unavailable),
+      sw_lon: signed_coordinate(sw_lon, 18, @lon_unavailable),
+      sw_lat: signed_coordinate(sw_lat, 17, @lat_unavailable),
       station_type: station_type,
       ship_type: ship_type,
       spare2: spare2,
@@ -1005,6 +1027,23 @@ defmodule ExAIS.Data.Ais do
   defp parse_message(_msg_type, _payload) do
     %{}
   end
+
+  defp signed_value(value, bits) do
+    if value >= 1 <<< (bits - 1) do
+      value - (1 <<< bits)
+    else
+      value
+    end
+  end
+
+  defp signed_coordinate(value, bits, unavailable) do
+    value
+    |> signed_value(bits)
+    |> coordinate_value(unavailable)
+  end
+
+  defp coordinate_value(value, unavailable) when value == unavailable, do: nil
+  defp coordinate_value(value, _unavailable), do: value / @coordinate_tenths_per_degree
 
   # Legacy DGNSS data. Base stations often send Type 17 with no correction data,
   # so a missing or partial header is not an error.
