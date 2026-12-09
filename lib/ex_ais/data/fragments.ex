@@ -7,6 +7,21 @@ defmodule ExAIS.Data.Fragments do
   identifiers or time. The caller decides which fragments belong together (the group key)
   and when an incomplete group expires.
 
+  ## Specification
+
+  The sentence structure is defined by IEC 61162-1:2007 (7.3.8 and the VDM sentence), not
+  by ITU-R M.1371. The sequential identifier is `0..9`, assigned per sentence formatter,
+  shared by every sentence of one message and null for a single-sentence message. A
+  listener must check that the sentences of a message are contiguous and must discard the
+  whole message if any sentence is in error. Other sentences may be interleaved between
+  the sentences of a message.
+
+  Accepting fragments `2..total` in any order once fragment 1 has arrived is a deliberate
+  extension: a conforming source sends them in order, but feeds that have been aggregated
+  or redistributed can reorder them. Slots are keyed by fragment number, so this cannot
+  corrupt a payload. An empty sequential identifier on a multi-sentence message is not
+  conforming but is accepted, as it was before, for feed compatibility.
+
   ## Rules
 
     * The total number of sentences is `2..9` and the fragment number is `1..total`, both
