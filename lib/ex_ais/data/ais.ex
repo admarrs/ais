@@ -2,6 +2,30 @@ defmodule ExAIS.Data.Ais do
   @moduledoc """
   Handle decoding of the AIS Payload to a convenient `Map`.
 
+  ## Units and special values
+
+  Values are returned as decoded, with these units. "Not available" values defined by
+  ITU-R M.1371-6 are **not** mapped: they are returned as the number they encode (for
+  example longitude `181.0`, or SOG `102.3` for the raw value 1023). Check for them
+  explicitly.
+
+  | Field | Types | Unit and returned value | Not available |
+  |---|---|---|---|
+  | `longitude` / `latitude` | 1-4, 9, 11, 18, 19, 21 | degrees (1/10 000 min field) | `181.0` / `91.0` |
+  | `longitude` / `latitude` | 17, 27 | degrees (1/10 min field) | `181.0` / `91.0` |
+  | `sog` | 1-3, 18, 19 | knots, 1/10 steps | raw 1023, returned as `102.3` |
+  | `sog` | 9 | whole knots (not divided) | `1023` |
+  | `sog` | 27 | whole knots (not divided) | `63` |
+  | `cog` | 1-3, 9, 18, 19 | degrees, 1/10 steps | raw 3600, returned as `360.0` |
+  | `cog` | 27 | whole degrees (not divided) | `511` |
+  | `true_heading` | 1-3, 18, 19 | whole degrees | `511` |
+  | `rot` | 1-3 | raw signed ROT (not converted to degrees per minute) | `-128` |
+  | `altitude` | 9 | metres | `4095` |
+  | `time_stamp` | 1-3, 9, 18, 19, 21 | UTC second | `60` (61-63 are position-system states) |
+  | `utc_year`, `utc_month`, `utc_day` | 4, 11 | calendar fields | `0` |
+  | `utc_hour`, `utc_minute`, `utc_second` | 4, 11 | calendar fields | `24`, `60`, `60` |
+
+  Types 22 and 23 use 1/10 minute coordinates and are documented separately.
   ## Source ID
 
   Every message carries the sender's MMSI (the "Source ID" in ITU-R M.1371), exposed
