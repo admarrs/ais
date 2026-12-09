@@ -1,6 +1,13 @@
 defmodule ExAIS.Data.Ais do
   @moduledoc """
   Handle decoding of the AIS Payload to a convenient `Map`.
+
+  ## Source ID
+
+  Every message carries the sender's MMSI (the "Source ID" in ITU-R M.1371), exposed
+  as the string `:mmsi`. Types 20 and 22 historically exposed it only as the integer
+  `:id`. `:id` is kept for those two types as a deprecated alias of `:mmsi` and may
+  be removed in a future release. Prefer `:mmsi`.
   """
 
   require Logger
@@ -659,6 +666,7 @@ defmodule ExAIS.Data.Ais do
     %{
       repeat_indicator: repeat_indicator,
       id: id,
+      mmsi: id,
       offset_1: offset_1,
       slots_1: slots_1,
       timeout_1: timeout_1,
@@ -689,6 +697,7 @@ defmodule ExAIS.Data.Ais do
     %{
       repeat_indicator: repeat_indicator,
       id: id,
+      mmsi: id,
       offset_1: offset_1,
       slots_1: slots_1,
       timeout_1: timeout_1,
@@ -715,6 +724,7 @@ defmodule ExAIS.Data.Ais do
     %{
       repeat_indicator: repeat_indicator,
       id: id,
+      mmsi: id,
       offset_1: offset_1,
       slots_1: slots_1,
       timeout_1: timeout_1,
@@ -736,6 +746,7 @@ defmodule ExAIS.Data.Ais do
     %{
       repeat_indicator: repeat_indicator,
       id: id,
+      mmsi: id,
       offset_1: offset_1,
       slots_1: slots_1,
       timeout_1: timeout_1,
@@ -808,6 +819,7 @@ defmodule ExAIS.Data.Ais do
     %{
       repeat_indicator: repeat_indicator,
       id: id,
+      mmsi: id,
       spare1: spare1,
       channel_a: channel_a,
       channel_b: channel_b,

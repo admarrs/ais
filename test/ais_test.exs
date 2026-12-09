@@ -217,8 +217,30 @@ defmodule ExAIS.AisTest do
       {:ok, sentence} = NMEA.parse("!AIVDM,1,1,,A,Dh3OvjB8IN>4,0*1D")
       {:ok, attr} = Ais.parse(sentence.payload, sentence.padding)
       assert attr.msg_type == 20
+      assert attr.mmsi == "3669705"
+      # `id` is a deprecated alias of `mmsi`
       assert attr.id == 3_669_705
       assert attr.offset_1 == 2182
+    end
+
+    # Fixtures encoded with pyais 3.3.1 (`msg_type` key, `VDM`) and truncated to the
+    # 1-4 offset layouts of Table 70; the existing test above covers a real capture.
+    for {offsets, sentence} <- [
+          {1, "!AIVDM,1,1,,A,D03Ovj@6@D38,2*49"},
+          {2, "!AIVDM,1,1,,A,D03Ovj@6@D38<PV6@,2*05"},
+          {3, "!AIVDM,1,1,,A,D03Ovj@6@D38<PV6@Bhp9H,2*2E"},
+          {4, "!AIVDM,1,1,,A,D03Ovj@6@D38<PV6@Bhp9HI1:<P,2*00"}
+        ] do
+      test "decode class 20 with #{offsets} offset(s) exposes mmsi and the id alias" do
+        {:ok, nmea} = NMEA.parse(unquote(sentence))
+        {:ok, attr} = Ais.parse(nmea.payload, nmea.padding)
+
+        assert attr.msg_type == 20
+        assert attr.mmsi == "3669705"
+        assert attr.id == 3_669_705
+        assert attr.offset_1 == 100
+        assert Map.has_key?(attr, :offset_4) == (unquote(offsets) == 4)
+      end
     end
 
     test "decode class 21" do
@@ -249,6 +271,8 @@ defmodule ExAIS.AisTest do
       {:ok, sentence} = NMEA.parse("!AIVDM,1,1,,B,F030p?j2N2P73FiiNesU3FR10000,0*32")
       {:ok, attr} = Ais.parse(sentence.payload, sentence.padding)
       assert attr.msg_type == 22
+      assert attr.mmsi == "3160127"
+      # `id` is a deprecated alias of `mmsi`
       assert attr.id == 3_160_127
       assert attr.channel_a == 2087
       assert attr.channel_b == 2088
