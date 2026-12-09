@@ -24,6 +24,7 @@ defmodule ExAIS.Decoder do
   use GenServer
 
   alias ExAIS.Data.Ais
+  alias ExAIS.Data.Fragments
   alias ExAIS.Data.NMEA
 
   @regex ~r/^\\[psgctq]:[^\\,*]+(?:,[psgctq]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AI|AB|BS|AN)VD[MO]),[^
@@ -250,77 +251,61 @@ defmodule ExAIS.Decoder do
     {decoded, %{groups: groups, latest: update_latest(latest, decoded)}}
   end
 
-  defp handle_multi_sentence([_, nmea_str] = parts, groups, latest, msg_types) do
-    with {:ok, parsed} <- NMEA.parse(nmea_str) do
-      %{
-        current: current,
-        channel: channel,
-        payload: payload,
-        sequential: sequential,
-        total: total
-      } = parsed
-
-      current_fragment = String.to_integer(current)
-      total_fragments = String.to_integer(total)
-
-      tags = decode_tags(Enum.at(parts, 0))
-
-      # Key by provider, channel and sequential id
+  # Standard NMEA multi-sentence messages (no `g:` tag-block grouping). Fragment counters
+  # are validated and the fragments held by `ExAIS.Data.Fragments`; this function only
+  # decides which fragments belong together and what to do with the group.
+  defp handle_multi_sentence([tag_str, nmea_str], groups, latest, msg_types) do
+    with {:ok, %{current: current, total: total, payload: payload, padding: padding} = parsed} <-
+           NMEA.parse(nmea_str),
+         {:ok, number, total} <- Fragments.position(current, total) do
+      tags = decode_tags(tag_str)
       provider = Map.get(tags, :s, "unknown")
-      group_key = "#{channel}-#{sequential}"
 
-      cond do
-        current_fragment == 1 ->
-          entry = %{tag: tags, payload: payload, time: DateTime.now!("Etc/UTC")}
+      # The sequential identifier is a short rolling value, so it only identifies a message
+      # within one provider, talker/formatter and channel.
+      group_key = {parsed.talker, parsed.formatter, parsed.channel, parsed.sequential}
 
-          new_groups = update_provider_group(groups, provider, group_key, entry)
+      fragment = %{number: number, total: total, payload: payload, padding: padding}
+      entry = get_in(groups, [Access.key(provider, %{}), group_key])
 
-          {nil, %{groups: new_groups, latest: latest}}
+      case Fragments.add(entry && entry.fragments, fragment) do
+        {:started, fragments} ->
+          entry = %{tag: tags, fragments: fragments, time: DateTime.now!("Etc/UTC")}
+          pending(groups, latest, provider, group_key, entry)
 
-        current_fragment == total_fragments ->
-          provider_groups = Map.get(groups, provider, %{})
+        {:added, fragments} ->
+          pending(groups, latest, provider, group_key, %{entry | fragments: fragments})
 
-          case provider_groups[group_key] do
-            nil ->
-              {nil, %{groups: groups, latest: latest}}
+        {:complete, combined, final_padding} ->
+          new_groups = remove_provider_group(groups, provider, group_key)
+          synthetic_nmea = build_synthetic_nmea(%{parsed | padding: final_padding}, combined)
 
-            %{
-              tag: tag,
-              payload: existing_payload
-            } = _existing_entry ->
-              combined = existing_payload <> payload
-              new_groups = remove_provider_group(groups, provider, group_key)
+          case decode_nmea(synthetic_nmea, msg_types) do
+            {:ok, decoded} ->
+              merged = Map.merge(entry.tag, decoded)
+              {merged, %{groups: new_groups, latest: update_latest(latest, merged)}}
 
-              synthetic_nmea = build_synthetic_nmea(parsed, combined)
-
-              case decode_nmea(synthetic_nmea, msg_types) do
-                {:ok, decoded} ->
-                  merged = Map.merge(tag, decoded)
-                  {merged, %{groups: new_groups, latest: update_latest(latest, merged)}}
-
-                _ ->
-                  {nil, %{groups: new_groups, latest: latest}}
-              end
-          end
-
-        true ->
-          provider_groups = Map.get(groups, provider, %{})
-
-          case provider_groups[group_key] do
-            nil ->
-              {nil, %{groups: groups, latest: latest}}
-
-            %{
-              payload: existing_payload
-            } = existing_entry ->
-              updated = %{existing_entry | payload: existing_payload <> payload}
-              new_groups = update_provider_group(groups, provider, group_key, updated)
+            _ ->
               {nil, %{groups: new_groups, latest: latest}}
           end
+
+        :discard ->
+          {nil, %{groups: remove_provider_group(groups, provider, group_key), latest: latest}}
+
+        unchanged when unchanged in [:duplicate, :ignore] ->
+          {nil, %{groups: groups, latest: latest}}
       end
     else
       _ -> {nil, %{groups: groups, latest: latest}}
     end
+  end
+
+  defp handle_multi_sentence(_parts, groups, latest, _msg_types) do
+    {nil, %{groups: groups, latest: latest}}
+  end
+
+  defp pending(groups, latest, provider, group_key, entry) do
+    {nil, %{groups: update_provider_group(groups, provider, group_key, entry), latest: latest}}
   end
 
   defp update_latest(latest, nil), do: latest
