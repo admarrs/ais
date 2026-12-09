@@ -125,6 +125,8 @@ defmodule ExAIS.Decoder do
   end
 
   def decode_message(msg, %{groups: groups, latest: latest}, msg_types) do
+    msg = trim_line_end(msg)
+
     with true <- Regex.match?(@regex, msg),
          [sentence | _] <- Regex.run(@regex, msg),
          {:ok, parts} when parts != [] <- check_sum(sentence) do
@@ -133,6 +135,20 @@ defmodule ExAIS.Decoder do
       _ -> {nil, %{groups: groups, latest: latest}}
     end
   end
+
+  # NMEA sentences end in <CR><LF> (IEC 61162-1) and the line pattern ends in `$`, which accepts
+  # a final LF but not a CR. Strip trailing CR and LF only; other whitespace stays significant.
+  defp trim_line_end(line) when is_binary(line) do
+    size = byte_size(line)
+
+    if size > 0 and :binary.last(line) in [?\r, ?\n] do
+      line |> binary_part(0, size - 1) |> trim_line_end()
+    else
+      line
+    end
+  end
+
+  defp trim_line_end(other), do: other
 
   defp process_sentence_parts(parts, groups, latest, msg_types) do
     parts = normalize_parts(parts)
