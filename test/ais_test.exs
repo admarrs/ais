@@ -253,6 +253,39 @@ defmodule ExAIS.AisTest do
       assert attr.channel_a == 2087
       assert attr.channel_b == 2088
       assert attr.zone_size == 2
+      assert attr.ne_lon == -51.75
+      assert_in_delta attr.ne_lat, 48.416666666666664, 0.0000001
+      assert attr.sw_lon == -56.5
+      assert_in_delta attr.sw_lat, 45.766666666666664, 0.0000001
+    end
+
+    test "decode addressed class 22 destinations" do
+      payload =
+        <<22::6, 0::2, 3_160_127::30, 0::2, 2087::12, 2088::12, 0::4, 0::1, 315_920::30, 0::5,
+          230_137_673::30, 0::5, 1::1, 0::1, 0::1, 2::3, 0::23>>
+        |> six_bit_encode()
+
+      {:ok, attr} = Ais.parse(payload, 0)
+
+      assert attr.msg_type == 22
+      assert attr.addressed == 1
+      assert attr.destination_a_id == 315_920
+      assert attr.destination_b_id == 230_137_673
+      refute Map.has_key?(attr, :ne_lon)
+    end
+
+    test "decode unavailable class 22 coordinates as nil" do
+      payload =
+        <<22::6, 0::2, 3_160_127::30, 0::2, 2087::12, 2088::12, 0::4, 0::1, 108_600::18,
+          54_600::17, 108_600::18, 54_600::17, 0::1, 0::1, 0::1, 2::3, 0::23>>
+        |> six_bit_encode()
+
+      {:ok, attr} = Ais.parse(payload, 0)
+
+      assert attr.ne_lon == nil
+      assert attr.ne_lat == nil
+      assert attr.sw_lon == nil
+      assert attr.sw_lat == nil
     end
 
     test "decode class 23" do
@@ -261,6 +294,39 @@ defmodule ExAIS.AisTest do
       assert attr.msg_type == 23
       assert attr.mmsi == "2268120"
       assert attr.interval == 9
+      assert_in_delta attr.ne_lon, 2.63, 0.0000001
+      assert_in_delta attr.ne_lat, 51.07, 0.0000001
+      assert_in_delta attr.sw_lon, 1.8266666666666667, 0.0000001
+      assert_in_delta attr.sw_lat, 50.68, 0.0000001
+    end
+
+    test "decode class 23 negative coordinates as signed" do
+      # 1/10 min: -51.75 deg lon, -30.5 deg lat (NE); -56.5 deg lon, -45.25 deg lat (SW)
+      payload =
+        <<23::6, 0::2, 2_268_120::30, 0::2, -31_050::signed-18, -18_300::signed-17,
+          -33_900::signed-18, -27_150::signed-17, 0::4, 0::8, 0::22, 0::2, 9::4, 0::4, 0::6>>
+        |> six_bit_encode()
+
+      {:ok, attr} = Ais.parse(payload, 0)
+
+      assert attr.ne_lon == -51.75
+      assert attr.ne_lat == -30.5
+      assert attr.sw_lon == -56.5
+      assert attr.sw_lat == -45.25
+    end
+
+    test "decode unavailable class 23 coordinates as nil" do
+      payload =
+        <<23::6, 0::2, 2_268_120::30, 0::2, 108_600::18, 54_600::17, 108_600::18, 54_600::17,
+          6::4, 0::8, 0::22, 0::2, 9::4, 0::4, 0::6>>
+        |> six_bit_encode()
+
+      {:ok, attr} = Ais.parse(payload, 0)
+
+      assert attr.ne_lon == nil
+      assert attr.ne_lat == nil
+      assert attr.sw_lon == nil
+      assert attr.sw_lat == nil
     end
 
     test "decode class 24 part B" do
@@ -371,6 +437,13 @@ defmodule ExAIS.AisTest do
       assert attr.mmsi == "236091959"
       assert attr.latitude == 87.065
       assert attr.longitude == -154.20166666666665
+    end
+  end
+
+  defp six_bit_encode(bits) do
+    for <<value::6 <- bits>>, into: "" do
+      encoded = if value < 40, do: value + 48, else: value + 56
+      <<encoded>>
     end
   end
 end
