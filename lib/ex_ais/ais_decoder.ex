@@ -7,6 +7,11 @@ defmodule ExAIS.Decoder do
   By default Decoders decode all Ais message types but can be initialized with
   a list of message types to decode if you want to restrict the scope.
 
+  Lines are expected to start with a tag block (`\\s:source,c:1682853592*54\\!AIVDM,...`). Set
+  `bare_sentences: true` to also accept bare VDM/VDO sentences (`!AIVDM,...`); they are decoded
+  with the receive time as their `c:` tag (so `:timestamp`, and the decoder's `latest`, are the
+  receive time) and the `"unknown"` provider. It is off by default.
+
   Example:
 
     %{
@@ -16,7 +21,8 @@ defmodule ExAIS.Decoder do
       batch_size: 10_000,
       processor: :satprocessor,
       supervisor: Portal.TaskSupervisor,
-      msg_types: [1, 2, 3]
+      msg_types: [1, 2, 3],
+      bare_sentences: false
     }
   """
   require Logger
@@ -114,7 +120,17 @@ defmodule ExAIS.Decoder do
     {:noreply, state}
   end
 
+  # A sentence without a tag block gets the receive time as its `c:` tag, which is what a tag block
+  # with an unrecognised `c:` value already means, so downstream code always sees a `:timestamp`.
+  defp stamp_bare_sentence(<<"!", _::binary>> = sentence) do
+    "\\c:#{System.os_time(:second)}*00\\" <> sentence
+  end
+
+  defp stamp_bare_sentence(other), do: other
+
   def decode_messages(msgs, state, msg_types) do
+    msgs = if state[:bare_sentences], do: Enum.map(msgs, &stamp_bare_sentence/1), else: msgs
+
     {decoded, %{groups: groups, latest: latest}} =
       Enum.map_reduce(msgs, %{groups: state[:groups], latest: state[:latest]}, fn m, acc ->
         decode_message(m, acc, msg_types)
