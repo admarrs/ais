@@ -157,9 +157,46 @@ defmodule ExAIS.Decoder do
     end
   end
 
+  # A `g:` tag-block group is only honoured when its value is well formed and spans more than
+  # one sentence. A malformed `g:` is ignored (as pyais does) and the sentence is handled from
+  # its NMEA fields; a group of size 1 is just a single-sentence message.
   defp group_message?(parts) do
-    Regex.match?(~r/,g:/, Enum.at(parts, 0))
+    # The last g: wins, as it does in decode_tags/1 (and so in process_group/3).
+    case Regex.scan(~r/,g:([^,*]*)/, Enum.at(parts, 0)) do
+      [] ->
+        false
+
+      matches ->
+        match?(
+          {:ok, _num, size, _id} when size > 1,
+          matches |> List.last() |> Enum.at(1) |> parse_group()
+        )
+    end
   end
+
+  # `g:` is `sentence number - group size - group id`. The number and size are positive
+  # integers with number <= size; the id is an opaque, non-empty string.
+  defp parse_group(value) when is_binary(value) do
+    with [number, size, id] when id != "" <- String.split(value, "-"),
+         {:ok, number} <- positive_integer(number),
+         {:ok, size} <- positive_integer(size),
+         true <- number <= size do
+      {:ok, number, size, id}
+    else
+      _ -> :error
+    end
+  end
+
+  defp parse_group(_value), do: :error
+
+  defp positive_integer(<<digit, _::binary>> = string) when digit in ?0..?9 do
+    case Integer.parse(string) do
+      {integer, ""} when integer > 0 -> {:ok, integer}
+      _ -> :error
+    end
+  end
+
+  defp positive_integer(_string), do: :error
 
   defp multi_sentence?(parts) do
     nmea = Enum.at(parts, 1, "")
@@ -290,14 +327,12 @@ defmodule ExAIS.Decoder do
 
   def process_group(parts, groups, msg_types) do
     tags = decode_tags(Enum.at(parts, 0))
-    [n, s, id] = String.split(tags[:g], "-")
-    num = String.to_integer(n)
-    size = String.to_integer(s)
 
-    cond do
-      num == 1 -> process_first_message(parts, groups, tags, id)
-      num == size -> process_last_message(parts, groups, tags, id, msg_types)
-      num > 1 -> process_middle_message(parts, groups, tags, id)
+    case parse_group(tags[:g]) do
+      {:ok, 1, _size, id} -> process_first_message(parts, groups, tags, id)
+      {:ok, size, size, id} -> process_last_message(parts, groups, tags, id, msg_types)
+      {:ok, _num, _size, id} -> process_middle_message(parts, groups, tags, id)
+      :error -> {nil, groups}
     end
   end
 
