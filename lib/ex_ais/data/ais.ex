@@ -47,11 +47,6 @@ defmodule ExAIS.Data.Ais do
   @lon_unavailable 108_600
   @lat_unavailable 54_600
 
-  @doc """
-  Parse an AIS payload.
-  Takes a `bitstring()` payload and `non_neg_integer()` padding and return `{:ok, Map}` when decoding succeede, or `{:invalid, %{}}`.
-  """
-
   # See https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.1371-1-200108-S!!PDF-E.pdf
   # for packet formats
 
@@ -84,43 +79,115 @@ defmodule ExAIS.Data.Ais do
     26,
     27
   ]
+  @doc "The message types decoded by default."
   def all_msg_types, do: @all_msg_types
 
-  @spec parse(binary(), non_neg_integer(), [non_neg_integer()]) :: {:invalid, %{}} | {:ok, any()}
-  def parse(payload, padding, msg_types \\ @all_msg_types) do
-    orig_payload = payload
-    payload = payload |> SixBit.decode() |> strip_fill_bits(padding)
+  @doc """
+  Parse an AIS payload.
+  Takes a `bitstring()` payload and `non_neg_integer()` padding and return `{:ok, Map}` when decoding succeede, or `{:invalid, %{}}`.
 
-    <<msg_type::6, tail::bitstring>> = payload
+  `parse` does not raise for a payload it cannot decode (an empty payload, or one too short
+  for its message layout); it returns `{:invalid, %{}}`.
 
-    # Only interested in these message types
-    if msg_type in msg_types do
-      try do
-        attributes = parse_message(msg_type, tail)
+  ## Options
 
-        {:ok,
-         Map.merge(
-           %{msg_type: msg_type},
-           if Map.has_key?(attributes, :mmsi) do
-             # Convert MMSIs to strings
-             %{attributes | mmsi: Integer.to_string(attributes[:mmsi])}
-           else
-             attributes
-           end
-         )}
-      rescue
-        e in MatchError ->
-          Logger.debug(
-            "Error decoding message type #{msg_type} '#{orig_payload}' #{inspect(byte_size(orig_payload))}: " <>
-              Exception.message(e) <> Exception.format_stacktrace(nil)
-          )
+    * `:strict` - when `true`, additionally return `{:invalid, %{}}` for a payload with
+      characters outside the six-bit armour alphabet (`0`..`W`, `` ` ``..`w`, IEC 61162-1), for a
+      payload shorter than the minimum length of its message type (ITU-R M.1371-6 Annex 8) and
+      for a payload that matches no message layout. By default (`false`) such payloads are
+      decoded as far as possible: an unmatched layout returns `{:ok, %{msg_type: type}}` and
+      unexpected characters are converted regardless. The default is kept for compatibility.
+  """
+  @spec parse(binary() | charlist(), non_neg_integer() | binary(), [non_neg_integer()], keyword()) ::
+          {:invalid, %{}} | {:ok, any()}
+  def parse(payload, padding, msg_types \\ @all_msg_types, opts \\ []) do
+    strict? = Keyword.get(opts, :strict, false) == true
 
-          {:invalid, %{}}
-      end
+    with true <- not strict? or armoured?(payload),
+         <<msg_type::6, tail::bitstring>> <-
+           payload |> SixBit.decode() |> strip_fill_bits(padding),
+         true <- msg_type in msg_types,
+         true <- not strict? or long_enough?(msg_type, bit_size(tail) + 6),
+         {:ok, attributes} <- parse_attributes(msg_type, tail, payload, strict?) do
+      {:ok, Map.merge(%{msg_type: msg_type}, stringify_mmsi(attributes))}
     else
-      {:invalid, %{}}
+      _ -> {:invalid, %{}}
     end
   end
+
+  # The shortest message each type can be, in bits, from ITU-R M.1371-6 Annex 8: the "Number of
+  # bits" row, or for variable length messages the fixed fields (types 6 and 8 include the 16 bit
+  # application identifier, type 26 the communication state). A longer payload is not an error,
+  # the extra bits are ignored.
+  @minimum_bits %{
+    1 => 168,
+    2 => 168,
+    3 => 168,
+    4 => 168,
+    5 => 424,
+    6 => 88,
+    7 => 72,
+    8 => 56,
+    9 => 168,
+    10 => 72,
+    11 => 168,
+    12 => 72,
+    13 => 72,
+    14 => 40,
+    15 => 88,
+    16 => 96,
+    17 => 80,
+    18 => 168,
+    19 => 312,
+    20 => 72,
+    21 => 272,
+    22 => 168,
+    23 => 160,
+    24 => 160,
+    25 => 40,
+    26 => 60,
+    27 => 96
+  }
+
+  defp long_enough?(msg_type, bits), do: bits >= Map.get(@minimum_bits, msg_type, 0)
+
+  # Convert MMSIs to strings
+  defp stringify_mmsi(%{mmsi: mmsi} = attributes),
+    do: %{attributes | mmsi: Integer.to_string(mmsi)}
+
+  defp stringify_mmsi(attributes), do: attributes
+
+  # A payload that does not fit any layout is invalid, never an exception: a clause that
+  # cannot match raises MatchError (the layout is longer than the payload) or, where a type
+  # is handled by a helper, FunctionClauseError.
+  defp parse_attributes(msg_type, tail, orig_payload, strict?) do
+    attributes = parse_message(msg_type, tail)
+
+    # No layout matched. By default that is an empty success, kept for compatibility; strict
+    # mode reports it, because it covers both truncated and unsupported payloads.
+    if strict? and attributes == %{}, do: :error, else: {:ok, attributes}
+  rescue
+    e in [MatchError, FunctionClauseError] ->
+      Logger.debug(
+        "Error decoding message type #{msg_type} '#{orig_payload}' #{inspect(IO.iodata_length(orig_payload))}: " <>
+          Exception.message(e) <> Exception.format_stacktrace(nil)
+      )
+
+      :error
+  end
+
+  # The six-bit armour alphabet of IEC 61162-1 is `0`..`W` and `` ` ``..`w`.
+  defp armoured?(payload) when is_binary(payload), do: armoured_binary?(payload)
+  defp armoured?(payload) when is_list(payload), do: Enum.all?(payload, &armour_char?/1)
+  defp armoured?(_payload), do: false
+
+  defp armoured_binary?(<<char, rest::binary>>) when char in 48..87 or char in 96..119,
+    do: armoured_binary?(rest)
+
+  defp armoured_binary?(<<>>), do: true
+  defp armoured_binary?(_), do: false
+
+  defp armour_char?(char), do: char in 48..87 or char in 96..119
 
   # The last field of an NMEA sentence says how many fill bits (0-5) were added
   # to pad the payload to a whole number of 6-bit characters. They are not part
