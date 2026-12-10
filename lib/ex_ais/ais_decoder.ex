@@ -125,6 +125,9 @@ defmodule ExAIS.Decoder do
     {decoded, groups, latest}
   end
 
+  # Decoding runs inside a task, so an exception that escapes here loses every message in the
+  # batch. A line that raises is dropped and logged instead, like a line that fails its
+  # checksum. The state is immutable, so the groups are exactly as they were before the line.
   def decode_message(msg, %{groups: groups, latest: latest}, msg_types) do
     with true <- Regex.match?(@regex, msg),
          [sentence | _] <- Regex.run(@regex, msg),
@@ -133,6 +136,15 @@ defmodule ExAIS.Decoder do
     else
       _ -> {nil, %{groups: groups, latest: latest}}
     end
+  rescue
+    exception ->
+      Logger.error(
+        "decoder dropped a line: #{banner(exception)} " <>
+          "line: #{inspect(msg, limit: 5, printable_limit: 120)}\n" <>
+          format_frames(__STACKTRACE__)
+      )
+
+      {nil, %{groups: groups, latest: latest}}
   end
 
   defp process_sentence_parts(parts, groups, latest, msg_types) do
@@ -560,5 +572,23 @@ defmodule ExAIS.Decoder do
     else
       chk
     end
+  end
+
+  # The banner of KeyError, MatchError and friends inspects the offending term, so cap it too.
+  defp banner(exception), do: :error |> Exception.format_banner(exception) |> String.slice(0, 300)
+
+  # The first frames only, with arities: a frame holds the call arguments, which would put the
+  # whole raw line into the log again.
+  defp format_frames(stacktrace) do
+    stacktrace
+    |> Enum.take(3)
+    |> Enum.map(fn
+      {module, function, args, location} when is_list(args) ->
+        {module, function, length(args), location}
+
+      frame ->
+        frame
+    end)
+    |> Exception.format_stacktrace()
   end
 end
