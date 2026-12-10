@@ -97,18 +97,31 @@ defmodule ExAIS.Data.Ais do
       for a payload that matches no message layout. By default (`false`) such payloads are
       decoded as far as possible: an unmatched layout returns `{:ok, %{msg_type: type}}` and
       unexpected characters are converted regardless. The default is kept for compatibility.
+
+    * `:text_padding` - what `@` means in the fixed-width text fields (ship and aid names, call
+      signs and destinations). `@` is the six-bit padding character and ITU-R M.1371-6
+      Annex 8 puts unused characters at the end of the string. With `:join` (the default) every
+      `@` is removed and the pieces are joined, so `HAN KANG NO3@@@@@@B-` becomes
+      `HAN KANG NO3B-`. With `:end` the string ends at the first `@` after its text, so it
+      becomes `HAN KANG NO3`; padding on the left (`@@K780A`) is still skipped. The type 21 name
+      extension follows the same rule. The free text of types 12 and 14 and the type 24 vendor
+      id (which ends in a binary model and serial number) are not padding and are never affected.
   """
   @spec parse(binary() | charlist(), non_neg_integer() | binary(), [non_neg_integer()], keyword()) ::
           {:invalid, %{}} | {:ok, any()}
   def parse(payload, padding, msg_types \\ @all_msg_types, opts \\ []) do
     strict? = Keyword.get(opts, :strict, false) == true
+    text_padding = if Keyword.get(opts, :text_padding) == :end, do: :end, else: :join
 
     with true <- not strict? or armoured?(payload),
          <<msg_type::6, tail::bitstring>> <-
            payload |> SixBit.decode() |> strip_fill_bits(padding),
          true <- msg_type in msg_types,
          true <- not strict? or long_enough?(msg_type, bit_size(tail) + 6),
-         {:ok, attributes} <- parse_attributes(msg_type, tail, payload, strict?) do
+         {:ok, attributes} <-
+           SixBit.with_text_padding(text_padding, fn ->
+             parse_attributes(msg_type, tail, payload, strict?)
+           end) do
       {:ok, Map.merge(%{msg_type: msg_type}, stringify_mmsi(attributes))}
     else
       _ -> {:invalid, %{}}
@@ -518,7 +531,7 @@ defmodule ExAIS.Data.Ais do
       destination_id: destination_id,
       retransmit_flag: retransmit_flag,
       spare: spare,
-      safety_related_text: SixBit.get_string(safety_text, safety_text_size)
+      safety_related_text: SixBit.get_string(safety_text, safety_text_size, :join)
     }
   end
 
@@ -535,7 +548,7 @@ defmodule ExAIS.Data.Ais do
       repeat_indicator: repeat_indicator,
       mmsi: mmsi,
       spare: spare,
-      text: SixBit.get_string(safety_text, safety_text_size)
+      text: SixBit.get_string(safety_text, safety_text_size, :join)
     }
   end
 
@@ -992,7 +1005,8 @@ defmodule ExAIS.Data.Ais do
       mmsi: mmsi,
       part_number: part_number,
       ship_type: ship_type,
-      vendor_id: String.trim(SixBit.get_string(vendor_id, 42)),
+      # Not padded text: since M.1371-3 the field ends in a binary model and serial number.
+      vendor_id: String.trim(SixBit.get_string(vendor_id, 42, :join)),
       call_sign: String.trim(SixBit.get_string(call_sign, 42)),
       dimension_a: dimension_a,
       dimension_b: dimension_b,
