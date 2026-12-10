@@ -869,9 +869,13 @@ defmodule ExAIS.Data.Ais do
 
     name_extension_size = bit_size(name_extension)
 
+    # The extension is at most 84 bits (14 characters) and spare bits follow it to a byte
+    # boundary, so the spec maximum for the tail after the flags is 88 bits. Up to 90 is accepted
+    # leniently so a sender that pads to 6 spare bits is still read. Spare bits are never read as
+    # text.
     name_extension =
-      if name_extension_size >= 6 and name_extension_size < 84 do
-        rounded = Kernel.floor(name_extension_size / 6) * 6
+      if name_extension_size >= 6 and name_extension_size <= 90 do
+        rounded = min(Kernel.floor(name_extension_size / 6) * 6, 84)
         <<name::size(^rounded), _::bitstring>> = name_extension
         SixBit.get_string(name, rounded)
       else
