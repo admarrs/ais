@@ -12,6 +12,11 @@ defmodule ExAIS.Decoder do
   with the receive time as their `c:` tag (so `:timestamp`, and the decoder's `latest`, are the
   receive time) and the `"unknown"` provider. It is off by default.
 
+  Set `strict: true` to drop lines whose payload has characters outside the six-bit armour
+  alphabet, is shorter than the minimum length of its message type, or matches no message
+  layout, instead of decoding them as far as possible. See `ExAIS.Data.Ais.parse/4`. It is off
+  by default.
+
   Example:
 
     %{
@@ -22,7 +27,8 @@ defmodule ExAIS.Decoder do
       processor: :satprocessor,
       supervisor: Portal.TaskSupervisor,
       msg_types: [1, 2, 3],
-      bare_sentences: false
+      bare_sentences: false,
+      strict: false
     }
   """
   require Logger
@@ -130,10 +136,11 @@ defmodule ExAIS.Decoder do
 
   def decode_messages(msgs, state, msg_types) do
     msgs = if state[:bare_sentences], do: Enum.map(msgs, &stamp_bare_sentence/1), else: msgs
+    opts = [strict: state[:strict] == true]
 
     {decoded, %{groups: groups, latest: latest}} =
       Enum.map_reduce(msgs, %{groups: state[:groups], latest: state[:latest]}, fn m, acc ->
-        decode_message(m, acc, msg_types)
+        decode_message(m, acc, msg_types, opts)
       end)
 
     _failed = Enum.filter(decoded, &is_nil(&1))
@@ -144,13 +151,13 @@ defmodule ExAIS.Decoder do
   # Decoding runs inside a task, so an exception that escapes here loses every message in the
   # batch. A line that raises is dropped and logged instead, like a line that fails its
   # checksum. The state is immutable, so the groups are exactly as they were before the line.
-  def decode_message(msg, %{groups: groups, latest: latest}, msg_types) do
+  def decode_message(msg, %{groups: groups, latest: latest}, msg_types, opts \\ []) do
     msg = trim_line_end(msg)
 
     with true <- Regex.match?(@regex, msg),
          [sentence | _] <- Regex.run(@regex, msg),
          {:ok, parts} when parts != [] <- check_sum(sentence) do
-      process_sentence_parts(parts, groups, latest, msg_types)
+      process_sentence_parts(parts, groups, latest, msg_types, opts)
     else
       _ -> {nil, %{groups: groups, latest: latest}}
     end
@@ -179,18 +186,18 @@ defmodule ExAIS.Decoder do
 
   defp trim_line_end(other), do: other
 
-  defp process_sentence_parts(parts, groups, latest, msg_types) do
+  defp process_sentence_parts(parts, groups, latest, msg_types, opts) do
     parts = normalize_parts(parts)
 
     cond do
       group_message?(parts) ->
-        handle_group_message(parts, groups, latest, msg_types)
+        handle_group_message(parts, groups, latest, msg_types, opts)
 
       multi_sentence?(parts) ->
-        handle_multi_sentence(parts, groups, latest, msg_types)
+        handle_multi_sentence(parts, groups, latest, msg_types, opts)
 
       true ->
-        handle_single_message(parts, groups, latest, msg_types)
+        handle_single_message(parts, groups, latest, msg_types, opts)
     end
   end
 
@@ -252,8 +259,8 @@ defmodule ExAIS.Decoder do
     end
   end
 
-  defp handle_group_message(parts, groups, latest, msg_types) do
-    {decoded, new_groups} = process_group(parts, groups, msg_types)
+  defp handle_group_message(parts, groups, latest, msg_types, opts) do
+    {decoded, new_groups} = process_group(parts, groups, msg_types, opts)
 
     if decoded do
       {decoded, %{groups: new_groups, latest: update_latest(latest, decoded)}}
@@ -262,15 +269,15 @@ defmodule ExAIS.Decoder do
     end
   end
 
-  defp handle_single_message(parts, groups, latest, msg_types) do
-    decoded = decode_parts(parts, msg_types)
+  defp handle_single_message(parts, groups, latest, msg_types, opts) do
+    decoded = decode_parts(parts, msg_types, opts)
     {decoded, %{groups: groups, latest: update_latest(latest, decoded)}}
   end
 
   # Standard NMEA multi-sentence messages (no `g:` tag-block grouping). Fragment counters
   # are validated and the fragments held by `ExAIS.Data.Fragments`; this function only
   # decides which fragments belong together and what to do with the group.
-  defp handle_multi_sentence([tag_str, nmea_str], groups, latest, msg_types) do
+  defp handle_multi_sentence([tag_str, nmea_str], groups, latest, msg_types, opts) do
     with {:ok, %{current: current, total: total, payload: payload, padding: padding} = parsed} <-
            NMEA.parse(nmea_str),
          {:ok, number, total} <- Fragments.position(current, total) do
@@ -296,7 +303,7 @@ defmodule ExAIS.Decoder do
           new_groups = remove_provider_group(groups, provider, group_key)
           synthetic_nmea = build_synthetic_nmea(%{parsed | padding: final_padding}, combined)
 
-          case decode_nmea(synthetic_nmea, msg_types) do
+          case decode_nmea(synthetic_nmea, msg_types, opts) do
             {:ok, decoded} ->
               merged = Map.merge(entry.tag, decoded)
               {merged, %{groups: new_groups, latest: update_latest(latest, merged)}}
@@ -316,7 +323,7 @@ defmodule ExAIS.Decoder do
     end
   end
 
-  defp handle_multi_sentence(_parts, groups, latest, _msg_types) do
+  defp handle_multi_sentence(_parts, groups, latest, _msg_types, _opts) do
     {nil, %{groups: groups, latest: latest}}
   end
 
@@ -354,12 +361,12 @@ defmodule ExAIS.Decoder do
     "#{body}*#{checksum}"
   end
 
-  def process_group(parts, groups, msg_types) do
+  def process_group(parts, groups, msg_types, opts \\ []) do
     tags = decode_tags(Enum.at(parts, 0))
 
     case parse_group(tags[:g]) do
       {:ok, 1, _size, id} -> process_first_message(parts, groups, tags, id)
-      {:ok, size, size, id} -> process_last_message(parts, groups, tags, id, msg_types)
+      {:ok, size, size, id} -> process_last_message(parts, groups, tags, id, msg_types, opts)
       {:ok, _num, _size, id} -> process_middle_message(parts, groups, tags, id)
       :error -> {nil, groups}
     end
@@ -379,25 +386,34 @@ defmodule ExAIS.Decoder do
   end
 
   # Handles the last message in a group sequence
-  defp process_last_message(parts, groups, tags, id, msg_types) do
+  defp process_last_message(parts, groups, tags, id, msg_types, opts) do
     provider_groups = Map.get(groups, tags[:p], %{})
 
     with {:group, group} when not is_nil(group) <- {:group, provider_groups[id]},
          true <- nmea_checksum(Enum.at(parts, 1)),
          {:msg_frag, msg_frag} when not is_nil(msg_frag) <-
            {:msg_frag, get_valid_msg(Enum.at(parts, 1))} do
-      complete_group_message(group, msg_frag, groups, provider_groups, tags, id, msg_types)
+      complete_group_message(group, msg_frag, groups, provider_groups, tags, id, msg_types, opts)
     else
       _ -> {nil, groups}
     end
   end
 
   # Completes a group message by merging fragments and decoding
-  defp complete_group_message(group, msg_frag, groups, _provider_groups, tags, id, msg_types) do
+  defp complete_group_message(
+         group,
+         msg_frag,
+         groups,
+         _provider_groups,
+         tags,
+         id,
+         msg_types,
+         opts
+       ) do
     new_msg = merge_fragment(group[:msg], msg_frag)
     new_groups = remove_provider_group(groups, tags[:p], id)
 
-    case decode_nmea(new_msg, msg_types) do
+    case decode_nmea(new_msg, msg_types, opts) do
       {:ok, data} ->
         {Map.merge(group[:tag], data), new_groups}
 
@@ -476,9 +492,9 @@ defmodule ExAIS.Decoder do
     end
   end
 
-  defp decode_parts(parts, msg_types) do
+  defp decode_parts(parts, msg_types, opts) do
     with tags <- decode_tags(Enum.at(parts, 0)),
-         {:ok, message} <- decode_nmea(Enum.at(parts, 1), msg_types) do
+         {:ok, message} <- decode_nmea(Enum.at(parts, 1), msg_types, opts) do
       Map.merge(tags, message)
     else
       _ -> nil
@@ -530,7 +546,7 @@ defmodule ExAIS.Decoder do
     end
   end
 
-  def decode_nmea(str, msg_types) do
+  def decode_nmea(str, msg_types, opts \\ []) do
     {state, sentence} = NMEA.parse(str)
 
     try do
@@ -539,7 +555,7 @@ defmodule ExAIS.Decoder do
           {:error, sentence}
 
         sentence[:total] == "1" ->
-          {state, attributes} = Ais.parse(sentence.payload, sentence.padding, msg_types)
+          {state, attributes} = Ais.parse(sentence.payload, sentence.padding, msg_types, opts)
 
           sentence = Map.merge(attributes, sentence)
 
