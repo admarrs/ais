@@ -97,6 +97,9 @@ defmodule ExAIS.Data.Ais do
       for a payload that matches no message layout. By default (`false`) such payloads are
       decoded as far as possible: an unmatched layout returns `{:ok, %{msg_type: type}}` and
       unexpected characters are converted regardless. The default is kept for compatibility.
+      Strict mode also always honours the sentence's fill-bit count; by default the count is
+      ignored for a payload that is exactly the minimum length of its type, where it cannot
+      be right.
   """
   @spec parse(binary() | charlist(), non_neg_integer() | binary(), [non_neg_integer()], keyword()) ::
           {:invalid, %{}} | {:ok, any()}
@@ -105,7 +108,7 @@ defmodule ExAIS.Data.Ais do
 
     with true <- not strict? or armoured?(payload),
          <<msg_type::6, tail::bitstring>> <-
-           payload |> SixBit.decode() |> strip_fill_bits(padding),
+           payload |> SixBit.decode() |> strip_fill_bits(padding, strict?),
          true <- msg_type in msg_types,
          true <- not strict? or long_enough?(msg_type, bit_size(tail) + 6),
          {:ok, attributes} <- parse_attributes(msg_type, tail, payload, strict?) do
@@ -192,17 +195,26 @@ defmodule ExAIS.Data.Ais do
   # The last field of an NMEA sentence says how many fill bits (0-5) were added
   # to pad the payload to a whole number of 6-bit characters. They are not part
   # of the AIS message and must be removed before decoding.
-  defp strip_fill_bits(bits, padding) do
+  #
+  # By default the count is ignored for a payload that is exactly the minimum length
+  # of its type: a whole-character message of that size has no room for padding, and
+  # some receivers report a non-zero count on one anyway. Strict mode always honours
+  # the count, because a message a few bits short of its minimum with a correct count
+  # looks the same, and strict mode exists to reject those.
+  defp strip_fill_bits(bits, padding, strict?) do
     fill = fill_bit_count(padding)
     keep = bit_size(bits) - fill
 
-    if fill > 0 and keep >= 6 do
+    if fill > 0 and keep >= 6 and (strict? or not exactly_minimum?(bits)) do
       <<kept::bitstring-size(^keep), _fill::bitstring>> = bits
       kept
     else
       bits
     end
   end
+
+  defp exactly_minimum?(<<msg_type::6, _::bitstring>> = bits),
+    do: bit_size(bits) == Map.get(@minimum_bits, msg_type, -1)
 
   defp fill_bit_count(padding) when is_integer(padding) and padding in 0..5, do: padding
 
