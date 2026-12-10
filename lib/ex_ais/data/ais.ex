@@ -20,6 +20,7 @@ defmodule ExAIS.Data.Ais do
   | `cog` | 27 | whole degrees (not divided) | `511` |
   | `true_heading` | 1-3, 18, 19 | whole degrees | `511` |
   | `rot` | 1-3 | raw signed ROT (not converted to degrees per minute) | `-128` |
+  | `rate_of_turn` | 1-3 | degrees per minute, positive to starboard, `sign(rot) * (rot / 4.733)^2` | `nil` for `-128`; `nil` for `127` and `-127` (turning faster than 10 degrees per minute, direction in `rot`) |
   | `altitude` | 9 | metres | `4095` |
   | `time_stamp` | 1-3, 9, 18, 19, 21 | UTC second | `60` (61-63 are position-system states) |
   | `utc_year`, `utc_month`, `utc_day` | 4, 11 | calendar fields | `0` |
@@ -226,6 +227,13 @@ defmodule ExAIS.Data.Ais do
 
   defp take_flags(<<>>, count, acc), do: take_flags(<<>>, count - 1, [nil | acc])
 
+  # ROT_AIS = 4.733 * sqrt(ROT_sensor) degrees per minute (ITU-R M.1371-6 Table 46), so the
+  # sensor rate is (ROT_AIS / 4.733)^2, positive to starboard. 127 and -127 mean turning
+  # faster than 5 degrees per 30 seconds with no rate, and -128 means no information.
+  defp rate_of_turn_degrees(raw) when raw in [-128, -127, 127], do: nil
+  defp rate_of_turn_degrees(raw) when raw < 0, do: -((raw / 4.733) ** 2)
+  defp rate_of_turn_degrees(raw), do: (raw / 4.733) ** 2
+
   defguard valid_type_5(msg_type, payload) when msg_type == 5 and bit_size(payload) >= 418
 
   # Class A AIS Position Report (Messages 1, 2, and 3)
@@ -245,6 +253,7 @@ defmodule ExAIS.Data.Ais do
       mmsi: mmsi,
       nav_status: navigational_status,
       rot: rate_of_turn,
+      rate_of_turn: rate_of_turn_degrees(rate_of_turn),
       sog: sog / 10.0,
       position_accuracy: position_accuracy,
       longitude: longitude / 600_000.0,
