@@ -428,18 +428,28 @@ defmodule ExAIS.Decoder do
   defp decode_tag(["g", val]), do: %{g: val}
   defp decode_tag(["s", val]), do: %{s: val}
 
-  defp decode_tag(["c", val]) when byte_size(val) == 10,
-    do: %{c: val, timestamp: DateTime.from_unix!(String.to_integer(val))}
-
-  defp decode_tag(["c", val]) when byte_size(val) == 16,
-    do: %{c: val, timestamp: DateTime.from_unix!(String.to_integer(val), :microsecond)}
-
+  # 10 characters are Unix seconds and 16 are Unix microseconds. Any other value, or one that
+  # is not an integer, keeps the raw `:c` and uses the receive time. This must not raise: tags
+  # are parsed inside the decode task, so a raise loses every message in the batch.
   defp decode_tag(["c", val]),
-    do: %{c: val, timestamp: DateTime.now!("Etc/UTC")}
+    do: %{c: val, timestamp: tag_timestamp(val) || DateTime.now!("Etc/UTC")}
 
   defp decode_tag(["q", val]), do: %{q: val}
   defp decode_tag(["t", val]), do: %{t: val}
   defp decode_tag(_), do: %{}
+
+  defp tag_timestamp(val) when byte_size(val) == 10, do: unix_time(val, :second)
+  defp tag_timestamp(val) when byte_size(val) == 16, do: unix_time(val, :microsecond)
+  defp tag_timestamp(_val), do: nil
+
+  defp unix_time(val, unit) do
+    with {integer, ""} <- Integer.parse(val),
+         {:ok, time} <- DateTime.from_unix(integer, unit) do
+      time
+    else
+      _ -> nil
+    end
+  end
 
   def decode_nmea(str, msg_types) do
     {state, sentence} = NMEA.parse(str)
