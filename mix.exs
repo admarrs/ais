@@ -59,8 +59,62 @@ defmodule ExAIS.MixProject do
 
   defp aliases do
     [
-      precommit: ["compile --warning-as-errors", "deps.unlock --unused", "format", "test"]
+      precommit: ["compile --warning-as-errors", "deps.unlock --unused", "format", "test"],
+      bump: &bump_version/1
     ]
+  end
+
+  # `mix bump 0.3.0` rewrites the version in mix.exs and README.md, commits,
+  # and creates an annotated tag. Pushing the tag triggers the CI publish job.
+  defp bump_version([new_version]) do
+    current = Version.parse!(@version)
+
+    case Version.parse(new_version) do
+      {:ok, new} ->
+        if Version.compare(new, current) != :gt,
+          do: Mix.raise("#{new_version} is not greater than current version #{@version}")
+
+      :error ->
+        Mix.raise("Invalid version: #{inspect(new_version)}")
+    end
+
+    if git!(["status", "--porcelain"]) != "",
+      do: Mix.raise("Working tree is not clean; commit or stash first")
+
+    replace_once!("mix.exs", ~s(@version "#{@version}"), ~s(@version "#{new_version}"))
+
+    replace_once!(
+      "README.md",
+      ~s({:exais, "~> #{@version}"}),
+      ~s({:exais, "~> #{new_version}"})
+    )
+
+    git!(["commit", "-am", "Release v#{new_version}"])
+    git!(["tag", "-a", "v#{new_version}", "-m", "v#{new_version}"])
+
+    Mix.shell().info("""
+    Tagged v#{new_version}. To publish to Hex via CI:
+
+        git push origin main --follow-tags
+    """)
+  end
+
+  defp bump_version(_args), do: Mix.raise("Usage: mix bump X.Y.Z")
+
+  defp replace_once!(path, from, to) do
+    contents = File.read!(path)
+
+    case length(String.split(contents, from)) - 1 do
+      1 -> File.write!(path, String.replace(contents, from, to))
+      n -> Mix.raise("Expected exactly one #{inspect(from)} in #{path}, found #{n}")
+    end
+  end
+
+  defp git!(args) do
+    case System.cmd("git", args, stderr_to_stdout: true) do
+      {out, 0} -> String.trim(out)
+      {out, code} -> Mix.raise("git #{Enum.join(args, " ")} failed (#{code}): #{out}")
+    end
   end
 
   defp package do
@@ -71,7 +125,7 @@ defmodule ExAIS.MixProject do
       maintainers: ["Alan Marrs"],
       licenses: ["MIT"],
       links: %{
-        Changelog: "#{@source_url}/blob/master/CHANGELOG.md",
+        Changelog: "#{@source_url}/blob/main/CHANGELOG.md",
         GitHub: @source_url
       },
       exclude_patterns: [~r/.*~/]
@@ -89,7 +143,7 @@ defmodule ExAIS.MixProject do
       main: "readme",
       source_ref: "v#{@version}",
       source_url: @source_url,
-      extras: ["README.md"]
+      extras: ["README.md", "CHANGELOG.md"]
     ]
   end
 
