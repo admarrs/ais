@@ -987,12 +987,20 @@ defmodule ExAIS.Data.Ais do
            type_of_epfd::4, spare::2>>
        )
        when msg_type == 24 do
+    # ITU-R M.1371-6 Table 78 splits the 42 bit field into a three character manufacturer ID,
+    # a 4 bit unit model code and a 20 bit serial number. `vendor_id` keeps the older reading
+    # of the whole field as seven characters, which equipment from before Table 78 still sends.
+    <<manufacturer_id::18, unit_model_code::4, serial_number::20>> = <<vendor_id::42>>
+
     %{
       repeat_indicator: repeat_indicator,
       mmsi: mmsi,
       part_number: part_number,
       ship_type: ship_type,
       vendor_id: String.trim(SixBit.get_string(vendor_id, 42)),
+      manufacturer_id: String.trim(SixBit.get_string(manufacturer_id, 18)),
+      unit_model_code: unit_model_code,
+      serial_number: serial_number,
       call_sign: String.trim(SixBit.get_string(call_sign, 42)),
       dimension_a: dimension_a,
       dimension_b: dimension_b,
