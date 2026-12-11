@@ -884,7 +884,9 @@ defmodule ExAIS.Data.Ais do
       repeat_indicator: repeat_indicator,
       mmsi: mmsi,
       aid_type: aid_type,
+      # `aid_name` is the raw 120 bit value, kept for compatibility. `name` is its text.
       aid_name: aid_name,
+      name: name,
       position_accuracy: position_accuracy,
       longitude: longitude / 600_000.0,
       latitude: latitude / 600_000.0,
