@@ -12,10 +12,40 @@ defmodule ExAIS.Decoder do
   with the receive time as their `c:` tag (so `:timestamp`, and the decoder's `latest`, are the
   receive time) and the `"unknown"` provider. It is off by default.
 
-  Set `strict: true` to drop lines whose payload has characters outside the six-bit armour
-  alphabet, is shorter than the minimum length of its message type, or matches no message
-  layout, instead of decoding them as far as possible. See `ExAIS.Data.Ais.parse/4`. It is off
-  by default.
+  ## Times
+
+  A decoded message can carry three things that look alike. They are unrelated:
+
+  | Key | Type | Meaning |
+  |---|---|---|
+  | `:time_stamp` | integer 0-63 | The UTC second the sender says it took the position fix (types 1-3, 9, 18, 19, 21). It has no minute or date, so it cannot order messages. 60-63 are not times: not available, manual, estimated, inoperative. |
+  | `:timestamp` | `DateTime` | When the line was received: the `c:` tag when it is a 10 digit (seconds) or 16 digit (microseconds) Unix time, otherwise the time the decoder saw the line. A tagged line with no `c:` tag has no `:timestamp` at all. |
+  | `:c` | string | The raw `c:` tag as sent, or the receive time the decoder stamped. |
+
+  What this guarantees about `:timestamp`, so consumers that order messages by it, or drop one
+  that is not later than the last they saw for a vessel, know what to expect:
+
+    * With `bare_sentences: true`, every bare line is stamped in microseconds, and each stamp is
+      strictly later than the one before, across reads as well as within one, in the order the
+      lines reached the decoder process. The stamps may run ahead of the clock during a burst
+      (a few milliseconds per 10,000 lines), by at most 10 seconds; if the clock has been stepped
+      back by more than that, stamping follows it. Calling `decode_messages/3` directly stamps
+      from scratch each time, so the "across reads" part applies to the decoder process only.
+    * A tagged line keeps the time its tag block gives it. The decoder does not make those
+      unique: a receiver that stamps whole seconds gives all the lines of that second the same
+      `:timestamp`. If your consumer needs strict ordering, the feed must send 16 digit times.
+    * A message reassembled from several sentences carries the tags of its **first** sentence,
+      so its `:timestamp` is when the first fragment arrived, not when the message was complete.
+      A line that arrives between the fragments is emitted before the message but has a later
+      `:timestamp`.
+
+  What it does **not** guarantee: the order in which decoded messages reach the processor.
+  Each read is decoded in its own task and results are added as the tasks finish, so a small
+  read sent after a large one can be emitted first. The `:timestamp` of each message is still
+  correct and in arrival order, so a consumer that needs order must sort by it. For the same
+  reason the decoder's `latest` and `groups` are those of whichever task finished last: `latest`
+  is not guaranteed to be the greatest `:timestamp` decoded, and a multi-sentence message split
+  across two overlapping reads can be lost.
 
   Example:
 
@@ -42,6 +72,9 @@ defmodule ExAIS.Decoder do
   @regex ~r/^\\[psgctq]:[^\\,*]+(?:,[psgctq]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AI|AB|BS|AN)VD[MO]),[^
   *]+\*[A-Fa-f0-9]{2}$/
 
+  # How far, in microseconds, bare line stamps may run ahead of the clock
+  @max_stamp_lead 10_000_000
+
   @initial_state %{
     # Used to handle fragmented messages
     fragment: "",
@@ -49,7 +82,9 @@ defmodule ExAIS.Decoder do
     # Map of list of grouped messages keyed by group id
     groups: %{},
     count: 0,
-    latest: DateTime.from_unix!(0)
+    latest: DateTime.from_unix!(0),
+    # Microsecond time of the last bare line stamped, so stamps keep increasing across reads
+    last_stamp: 0
   }
 
   def start_link(opts) do
@@ -69,6 +104,7 @@ defmodule ExAIS.Decoder do
 
   def handle_cast({:decode, msgs}, %{supervisor: task_supervisor} = state) do
     msg_types = Map.get(state, :msg_types, Ais.all_msg_types())
+    {msgs, state} = stamp_in_arrival_order(msgs, state)
 
     Task.Supervisor.async_nolink(
       task_supervisor,
@@ -84,6 +120,7 @@ defmodule ExAIS.Decoder do
 
   def handle_call({:decode, msgs}, _from, %{supervisor: task_supervisor} = state) do
     msg_types = Map.get(state, :msg_types, Ais.all_msg_types())
+    {msgs, state} = stamp_in_arrival_order(msgs, state)
 
     Task.Supervisor.async_nolink(
       task_supervisor,
@@ -128,14 +165,40 @@ defmodule ExAIS.Decoder do
 
   # A sentence without a tag block gets the receive time as its `c:` tag, which is what a tag block
   # with an unrecognised `c:` value already means, so downstream code always sees a `:timestamp`.
-  defp stamp_bare_sentence(<<"!", _::binary>> = sentence) do
-    "\\c:#{System.os_time(:second)}*00\\" <> sentence
+  # The time has microsecond resolution (the 16 digit `c:` form) and is strictly later than the
+  # one before it in the same read, so consumers that order messages by time, or drop one that is
+  # not later than the last they saw, still see the lines in the order they arrived.
+  #
+  # Returns the stamped lines and the last time used, so a caller that reads in order (the
+  # decoder process) can carry it into the next read.
+  @doc false
+  def stamp_bare_sentences(msgs, last \\ 0) do
+    Enum.map_reduce(msgs, last, fn
+      <<"!", _::binary>> = sentence, last ->
+        now = System.os_time(:microsecond)
+        # Keep increasing past the clock during a burst, but not for long: if the clock has
+        # been stepped back, follow it instead of freezing until it catches up.
+        time = if last >= now and last - now < @max_stamp_lead, do: last + 1, else: now
+        {"\\c:#{time}*00\\" <> sentence, time}
+
+      other, last ->
+        {other, last}
+    end)
   end
 
-  defp stamp_bare_sentence(other), do: other
+  # Stamps in the decoder process, which handles reads one at a time in the order they arrive.
+  # Stamping inside the decode tasks would order the stamps by when each task happened to start.
+  defp stamp_in_arrival_order(msgs, state) do
+    if state[:bare_sentences] do
+      {stamped, last} = stamp_bare_sentences(msgs, Map.get(state, :last_stamp, 0))
+      {stamped, Map.put(state, :last_stamp, last)}
+    else
+      {msgs, state}
+    end
+  end
 
   def decode_messages(msgs, state, msg_types) do
-    msgs = if state[:bare_sentences], do: Enum.map(msgs, &stamp_bare_sentence/1), else: msgs
+    msgs = if state[:bare_sentences], do: elem(stamp_bare_sentences(msgs), 0), else: msgs
     opts = [strict: state[:strict] == true]
 
     {decoded, %{groups: groups, latest: latest}} =

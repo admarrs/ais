@@ -81,6 +81,10 @@ ExAIS handles tag blocks commonly used in satellite AIS feeds:
 # - t: Text string
 ```
 
+A decoded message has three time-like keys that are unrelated: `time_stamp` (the sender's UTC
+second, 0-63), `timestamp` (when the line was received) and `c` (the raw `c:` tag). See the
+"Times" section of `ExAIS.Decoder` for what ordering `timestamp` does and does not guarantee.
+
 ### Message Groups
 
 ExAIS automatically handles grouped messages that span multiple sentences:
