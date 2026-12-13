@@ -69,7 +69,7 @@ defmodule ExAIS.Decoder do
   alias ExAIS.Data.Fragments
   alias ExAIS.Data.NMEA
 
-  @regex ~r/^\\[psgctq]:[^\\,*]+(?:,[psgctq]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AI|AB|BS|AN)VD[MO]),[^
+  @regex ~r/^\\[A-Za-z]:[^\\,*]+(?:,[A-Za-z]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AI|AB|BS|AN)VD[MO]),[^
   *]+\*[A-Fa-f0-9]{2}$/
 
   # How far, in microseconds, bare line stamps may run ahead of the clock
@@ -578,7 +578,7 @@ defmodule ExAIS.Decoder do
     |> List.first()
     |> String.split(",")
     |> Enum.reduce(%{}, fn x, acc ->
-      Map.merge(acc, decode_tag(String.split(x, ":")))
+      Map.merge(acc, decode_tag(String.split(x, ":", parts: 2)))
     end)
   end
 
@@ -594,6 +594,9 @@ defmodule ExAIS.Decoder do
 
   defp decode_tag(["q", val]), do: %{q: val}
   defp decode_tag(["t", val]), do: %{t: val}
+  defp decode_tag(["d", val]), do: %{d: val}
+  defp decode_tag(["n", val]), do: %{n: val}
+  defp decode_tag(["r", val]), do: %{r: val}
   defp decode_tag(_), do: %{}
 
   defp tag_timestamp(val) when byte_size(val) == 10, do: unix_time(val, :second)
