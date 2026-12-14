@@ -4,6 +4,8 @@ defmodule ExAIS.Decoder.SessionTest do
   """
   use ExUnit.Case, async: true
 
+  doctest ExAIS.Decoder.Session
+
   alias ExAIS.Data.Ais
   alias ExAIS.Decoder.Core
   alias ExAIS.Decoder.Session
@@ -147,6 +149,12 @@ defmodule ExAIS.Decoder.SessionTest do
       {messages, _} = Session.new() |> Session.decode(lines) |> Session.flush()
       assert messages == expected
       assert length(messages) == 3
+    end
+
+    test "a message type outside 1 to 27 is a mistake and raises" do
+      for types <- [[99], [0], [-1], [1, 28]] do
+        assert_raise ArgumentError, ~r/invalid value/, fn -> Session.new(msg_types: types) end
+      end
     end
 
     test "only decodes the message types asked for" do
@@ -296,6 +304,144 @@ defmodule ExAIS.Decoder.SessionTest do
       assert times(delivered) == Enum.map(1..25, &(1_782_400_000 + &1))
       # take only hands out full batches; the rest came from flush.
       assert Enum.all?(batches, &(&1 == [] or length(&1) >= 10))
+    end
+  end
+
+  describe "stream/2" do
+    test "decodes a stream of lines to a stream of messages, in order" do
+      lines = Enum.map(1..250, &line/1)
+
+      messages = lines |> Session.stream() |> Enum.to_list()
+      assert times(messages) == Enum.map(1..250, &(1_782_400_000 + &1))
+    end
+
+    test "is lazy: nothing is decoded until it is read, and it stops reading when you stop" do
+      source = Stream.map(1..1_000_000, fn n -> send(self(), {:read, n}) && line(n) end)
+
+      assert [%{msg_type: 9}, %{msg_type: 9}] =
+               source |> Session.stream(chunk_size: 2) |> Enum.take(2)
+
+      assert_received {:read, 2}
+      refute_received {:read, 10}
+    end
+
+    test "gives the same messages whatever the chunk size, multi-sentence messages included" do
+      lines =
+        for n <- 1..40,
+            line <- [
+              line(n),
+              tagged(@first, 1_782_400_000 + n),
+              tagged(@second, 1_782_400_000 + n)
+            ],
+            do: line
+
+      by_size =
+        for size <- [1, 2, 3, 7, 100],
+            do: lines |> Session.stream(chunk_size: size) |> Enum.to_list()
+
+      assert Enum.uniq(by_size) |> length() == 1
+      assert length(hd(by_size)) == 80
+    end
+
+    test "takes the session options" do
+      assert [%{msg_type: 9}] = [@bare] |> Session.stream(bare_sentences: true) |> Enum.to_list()
+      assert [] = [@bare] |> Session.stream() |> Enum.to_list()
+      assert [] = [line(1)] |> Session.stream(msg_types: [5]) |> Enum.to_list()
+    end
+
+    test "reads lines straight from a file stream, with their line endings" do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "exais_session_stream_#{System.unique_integer([:positive])}.nmea"
+        )
+
+      File.write!(path, Enum.map_join(1..5, "\r\n", &line/1) <> "\r\n")
+      on_exit(fn -> File.rm(path) end)
+
+      assert path |> File.stream!() |> Session.stream() |> Enum.count() == 5
+    end
+
+    test "takes a map of options as well as a keyword list" do
+      assert [%{msg_type: 9}] =
+               [@bare] |> Session.stream(%{bare_sentences: true}) |> Enum.to_list()
+
+      assert [%{msg_type: 9}] =
+               [@bare] |> Session.stream(%{bare_sentences: true, chunk_size: 1}) |> Enum.to_list()
+    end
+
+    test "does not take :batch_size, which it would ignore" do
+      assert_raise ArgumentError, ~r/does not take :batch_size/, fn ->
+        Session.stream([], batch_size: 3)
+      end
+    end
+
+    test "chunk_size 1 decodes line by line: a message is out as soon as its line is read" do
+      source = Stream.map(1..1_000, fn n -> send(self(), {:read, n}) && line(n) end)
+      assert [%{msg_type: 9}] = source |> Session.stream(chunk_size: 1) |> Enum.take(1)
+      assert_received {:read, 1}
+      refute_received {:read, 2}
+    end
+
+    test "a bad option raises when stream/2 is called, not when it is read" do
+      assert_raise ArgumentError, fn -> Session.stream([], batch_size: 0) end
+      assert_raise ArgumentError, fn -> Session.stream([], chunk_size: 0) end
+      assert_raise ArgumentError, fn -> Session.stream([], bogus: 1) end
+    end
+  end
+
+  describe "the socket loop of the documentation" do
+    @tag :tcp
+    test "decodes every line, whatever the size of the pieces the peer sends" do
+      lines = Enum.map(1..10, &line/1)
+      payload = Enum.map_join(lines, "\r\n", & &1) <> "\r\n"
+
+      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(listener)
+
+      server =
+        Task.async(fn ->
+          {:ok, peer} = :gen_tcp.accept(listener)
+
+          # Pieces of 37 bytes end in the middle of lines.
+          for <<piece::binary-size(37) <- payload>>, do: :gen_tcp.send(peer, piece)
+
+          :gen_tcp.send(
+            peer,
+            binary_part(
+              payload,
+              byte_size(payload) - rem(byte_size(payload), 37),
+              rem(byte_size(payload), 37)
+            )
+          )
+
+          :gen_tcp.close(peer)
+        end)
+
+      {:ok, socket} =
+        :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: :line, active: false])
+
+      {:ok, messages} = socket_loop(socket, Session.new(), [])
+
+      Task.await(server)
+      :gen_tcp.close(listener)
+
+      assert times(messages) == Enum.map(1..10, &(1_782_400_000 + &1))
+    end
+
+    # The loop from the moduledoc, collecting instead of handling.
+    defp socket_loop(socket, session, acc) do
+      case :gen_tcp.recv(socket, 0, 2_000) do
+        {:ok, line} ->
+          {messages, session} = session |> Session.decode([line]) |> Session.flush()
+          socket_loop(socket, session, acc ++ messages)
+
+        {:error, :closed} ->
+          {:ok, acc}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 end
