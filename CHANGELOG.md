@@ -5,6 +5,46 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `rate_of_turn` on types 1-3: the rate of turn in degrees per minute, `nil` when not available
+  or when turning faster than 10 degrees per minute. `rot` keeps the raw value. (#63)
+- `manufacturer_id`, `unit_model_code` and `serial_number` on type 24 part B (ITU-R M.1371-6
+  Table 78), read from the same bits as `vendor_id`, which is unchanged. (#62)
+- `name` on type 21: the trimmed text of the 120 bit name field, like types 5, 19 and 24.
+  `aid_name` stays the raw integer. (#64)
+- Tag-block letters `d` (destination), `n` (line count) and `r` (relative time) are returned as
+  raw strings, like `s`, `q` and `t`. (#66)
+- Documentation: a README with setup, options, the processor protocol, tag blocks and the
+  supported message types, and `@doc` for the public functions of `ExAIS.Decoder`.
+
+### Changed
+
+- With `bare_sentences: true`, each bare line is stamped with its own receive time in
+  microseconds, strictly later than the one before, across reads as well as within one. `:c` is
+  now 16 digits instead of 10 and `:timestamp` has microsecond precision. Tagged lines and
+  decoders with the option off are unchanged. A "Times" section in the `ExAIS.Decoder`
+  documentation explains `time_stamp`, `timestamp` and `c`. (#54)
+- A type 21 name extension of the full length now fills `name_extension` and `assembled_name`;
+  it was previously discarded, so the assembled name of such a message is longer. (#67)
+
+### Fixed
+
+- A message that exactly fills the characters of its type is decoded when its sentence gives a
+  fill-bit count that cannot be right, instead of being lost or returned empty. Strict mode
+  still honours the count. (#65)
+- A tag block with a letter other than `p, s, g, c, t, q` no longer silences the line. A tag value
+  that contains a colon (`s:host:1`) is kept whole, and a `c:` value that contains a colon keeps
+  the raw `:c` and uses the receive time. (#66)
+
+### Internal
+
+- Tests: types 7, 13, 15 and 25-27, the reserved types and the NMEA parser's rejections, the
+  decoder's tag-block and group handling, and the `ExAIS.Decoder` process (decoding, batching,
+  pruning and a failing task). (#55, #57, #58, #59, #60, #61)
+
 ## [0.3.0] - 2026-12-10
 
 ### Breaking changes

@@ -1,11 +1,40 @@
 defmodule ExAIS.Decoder do
   @moduledoc """
-  Documentation for `ExAIS.Decoder`.
+  Decodes AIS lines, either with pure functions (`decode_nmea/3`, `decode_message/4`,
+  `decode_messages/3`) or with a `GenServer` that decodes a stream and passes the results to a
+  processor of yours in batches.
 
-  Decoder is a Genserver that receives messages and decodes them into a state.
+  ## The decoder process
 
-  By default Decoders decode all Ais message types but can be initialized with
-  a list of message types to decode if you want to restrict the scope.
+  Start it with a map of options (it is a child spec, so `{ExAIS.Decoder, opts}` works in a
+  supervision tree) and send it lines:
+
+      GenServer.cast(:my_decoder, {:decode, lines})   # do not wait
+      GenServer.call(:my_decoder, {:decode, lines})   # returns :ok once the lines are accepted
+
+  | Option | Required | Default | |
+  |---|---|---|---|
+  | `:name` | yes | | Registered name, used to send it lines |
+  | `:processor` | yes | | Name or pid that receives `{:decoded, messages}` |
+  | `:supervisor` | yes | | A `Task.Supervisor`; each read is decoded in a task under it |
+  | `:batch_size` | yes | | Messages are passed on once more than this many are waiting |
+  | `:msg_types` | no | all (1 to 27) | Only decode these message types |
+  | `:bare_sentences` | no | `false` | Also decode lines with no tag block |
+  | `:strict` | no | `false` | Drop malformed payloads, see `ExAIS.Data.Ais.parse/4` |
+
+  The processor is called with `GenServer.call(processor, {:decoded, messages}, :infinity)` and
+  must reply (any reply). `messages` is a list of decoded maps. The decoder waits for the reply, so
+  a slow processor slows the decoder.
+
+  There is no flush timer: messages are passed on when a read takes the number waiting past
+  `:batch_size`, so a feed that goes quiet leaves its last messages waiting until more lines
+  arrive.
+
+  A message sent in several sentences is held until its last part arrives. A group whose parts
+  are more than 30 seconds apart is dropped, and so is a later part that arrives before the first.
+
+  A line that fails its checksum, is malformed or raises while decoding is dropped and the rest of
+  the read is unaffected. A raise is logged.
 
   Lines are expected to start with a tag block (`\\s:source,c:1682853592*54\\!AIVDM,...`). Set
   `bare_sentences: true` to also accept bare VDM/VDO sentences (`!AIVDM,...`); they are decoded
@@ -202,6 +231,21 @@ defmodule ExAIS.Decoder do
     end
   end
 
+  @doc """
+  Decode a list of lines, keeping the state needed for multi-sentence messages.
+
+  `state` is a map with `:groups` (start with `%{}`) and `:latest` (a `DateTime`; start with
+  `DateTime.from_unix!(0)`). It may also have `:bare_sentences` and `:strict`, which have the
+  meaning of the decoder options of the same name. `msg_types` is the list of message types to
+  decode, for example `ExAIS.Data.Ais.all_msg_types()`.
+
+  Returns `{messages, groups, latest}`. `messages` are the decoded maps, in the order of the
+  lines that completed them; lines that produced nothing (a first part, a bad checksum, a type
+  not asked for) are left out. `groups` and `latest` go into the next call.
+
+  With `bare_sentences: true`, bare lines are stamped from scratch on every call. The decoder
+  process keeps the stamps increasing across reads; this function cannot.
+  """
   def decode_messages(msgs, state, msg_types) do
     msgs = if state[:bare_sentences], do: elem(stamp_bare_sentences(msgs), 0), else: msgs
     opts = [strict: state[:strict] == true, text_padding: state[:text_padding]]
@@ -219,6 +263,20 @@ defmodule ExAIS.Decoder do
   # Decoding runs inside a task, so an exception that escapes here loses every message in the
   # batch. A line that raises is dropped and logged instead, like a line that fails its
   # checksum. The state is immutable, so the groups are exactly as they were before the line.
+  @doc """
+  Decode one line that starts with a tag block (`\\s:src,c:1682853592*54\\!AIVDM,...`).
+
+  Takes `%{groups: groups, latest: latest}`, the message types to decode, and optional
+  `opts` (`strict: true`). Returns `{message_or_nil, %{groups: groups, latest: latest}}`; pass the
+  returned state to the next call.
+
+  `message` is `nil` when there is nothing to emit: the line is the first part of a
+  multi-sentence message, fails its checksum, is malformed, or is of a type not in `msg_types`.
+  A bare sentence with no tag block is also `nil` here; see `decode_messages/3` and
+  `:bare_sentences`. The message is the tag block keys (`:c`, `:timestamp`, `:s`, `:p`, ...)
+  merged with the NMEA fields and the decoded message fields. This function does not raise on a
+  bad line.
+  """
   def decode_message(msg, %{groups: groups, latest: latest}, msg_types, opts \\ []) do
     msg = trim_line_end(msg)
 
@@ -429,6 +487,11 @@ defmodule ExAIS.Decoder do
     "#{body}*#{checksum}"
   end
 
+  @doc """
+  Add one tagged part of a `g:` group to `groups` and return the message if it completes it.
+
+  Called by `decode_message/4`; most callers should use that instead.
+  """
   def process_group(parts, groups, msg_types, opts \\ []) do
     tags = decode_tags(Enum.at(parts, 0))
 
@@ -521,6 +584,10 @@ defmodule ExAIS.Decoder do
     Map.put(groups, provider, new_provider_groups)
   end
 
+  @doc """
+  Drop incomplete groups that are 30 seconds old or older, so a message that never completes
+  does not stay in `groups` for ever. Groups are `%{provider => %{group_key => entry}}`.
+  """
   def prune_groups(groups) do
     now = DateTime.now!("Etc/UTC")
 
@@ -576,6 +643,13 @@ defmodule ExAIS.Decoder do
   # decode_tags("s:terrestrial,c:1682853592*54") ->
   #    %{"c" => ~U[2023-04-30 11:19:52Z], "s" => "terrestrial"}
   #
+  @doc """
+  Convert the inside of a tag block (`"s:terrestrial,c:1682853592*54"`) to a map.
+
+  The known tags are `c` (with its `DateTime` in `:timestamp`), `s`, `p`, `g`, `q`, `t`, `d`, `n`
+  and `r`; anything else is ignored. Never raises: a `c:` value that is not 10 or 16 digits keeps
+  the raw `:c` and gets the receive time as `:timestamp`.
+  """
   def decode_tags(tag_str) do
     # Remove the checksum part before parsing
     tag_str
@@ -617,6 +691,14 @@ defmodule ExAIS.Decoder do
     end
   end
 
+  @doc """
+  Decode one bare, single-sentence NMEA line (`!AIVDM,1,1,,B,payload,0*5C`).
+
+  Returns `{:ok, message}`, or `{:error, reason}` for a line that is not a sentence, a
+  multi-part sentence (`{:error, {:incomplete, sentence}}`), or a payload that does not decode or
+  is not in `msg_types`. `opts` takes `strict: true`. Use `decode_message/4` for tagged or
+  multi-sentence input.
+  """
   def decode_nmea(str, msg_types, opts \\ []) do
     {state, sentence} = NMEA.parse(str)
 
@@ -661,6 +743,10 @@ defmodule ExAIS.Decoder do
   #  !AIVDM,2,1,0,B,53`lOt8000010W;WCD0m=AR37D0000000000000i0@721vP0004Sm51DQ0C@,0*32
   #
   # If sentence starts with !AIVDM, drop the ! before calculating checksum
+  @doc """
+  Check the NMEA checksum of one sentence, `"!AIVDM,1,1,,B,payload,0*5C"`. Returns a boolean;
+  a sentence that is not in that shape is `false`.
+  """
   def nmea_checksum(x) do
     fields = String.split(x, ",")
 
