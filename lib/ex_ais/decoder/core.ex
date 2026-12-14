@@ -70,14 +70,17 @@ defmodule ExAIS.Decoder.Core do
       text_padding: Ais.text_padding!(Map.get(state, :text_padding, :join))
     ]
 
-    {decoded, %{groups: groups, latest: latest}} =
-      Enum.map_reduce(msgs, %{groups: state[:groups], latest: state[:latest]}, fn m, acc ->
-        decode_message(m, acc, msg_types, opts)
+    # One pass: the groups and the latest time travel with the list, and a line that decodes to
+    # nothing is never added to it.
+    {decoded, groups, latest} =
+      Enum.reduce(msgs, {[], state[:groups], state[:latest]}, fn msg, {out, groups, latest} ->
+        case decode_message_general(msg, groups, latest, msg_types, opts) do
+          {nil, %{groups: groups, latest: latest}} -> {out, groups, latest}
+          {decoded, %{groups: groups, latest: latest}} -> {[decoded | out], groups, latest}
+        end
       end)
 
-    _failed = Enum.filter(decoded, &is_nil(&1))
-    decoded = Enum.filter(decoded, &(!is_nil(&1)))
-    {decoded, groups, latest}
+    {:lists.reverse(decoded), groups, latest}
   end
 
   # Decoding runs inside a task, so an exception that escapes here loses every message in the
