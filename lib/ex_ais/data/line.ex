@@ -79,8 +79,9 @@ defmodule ExAIS.Data.Line do
   defp slice(body, from, to), do: binary_part(body, from, to - from)
 
   # The first comma (after the formatter) is the 6th byte of an `AIVDM,` body; the five after it
-  # separate the fields. Returns their positions, or :slow when there are not exactly six commas.
-  defp tl_commas([5, a, b, c, d, e]), do: [a, b, c, d, e]
+  # separate the fields. Takes the positions newest first (as `scan/5` collects them) and returns them
+  # in order, or :slow when there are not exactly six commas.
+  defp tl_commas([e, d, c, b, a, 5]), do: [a, b, c, d, e]
   defp tl_commas(_), do: :slow
 
   defp scan(<<byte, rest::binary>>, i, acc, n, commas)
@@ -92,7 +93,7 @@ defmodule ExAIS.Data.Line do
     end
   end
 
-  defp scan(<<>>, _i, acc, _n, commas), do: {:ok, acc, Enum.reverse(commas)}
+  defp scan(<<>>, _i, acc, _n, commas), do: {:ok, acc, commas}
   defp scan(_special, _i, _acc, _n, _commas), do: :slow
 
   defp hex_digit(n) when n < 10, do: ?0 + n

@@ -117,6 +117,14 @@ defmodule ExAIS.Data.SixBit do
   # The mode is per process, so concurrent decoders do not affect each other.
   @spec with_text_padding(:join | :end, (-> result)) :: result when result: var
   def with_text_padding(mode, fun) when mode in [:join, :end] do
+    # `:join` is what `get_string/2` does when nothing is set, so there is nothing to set and
+    # nothing to restore. Only a mode already set to something else takes the general route.
+    if mode == :join and Process.get(@text_padding_key) in [nil, :join],
+      do: fun.(),
+      else: with_mode(mode, fun)
+  end
+
+  defp with_mode(mode, fun) do
     previous = Process.put(@text_padding_key, mode)
 
     try do
