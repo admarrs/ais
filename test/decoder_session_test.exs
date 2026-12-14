@@ -98,6 +98,18 @@ defmodule ExAIS.Decoder.SessionTest do
       assert times(messages) == Enum.map(1..5, &(1_782_400_000 + &1))
     end
 
+    test "keeps the c: time between reads, and gives what one big read gives" do
+      lines = Enum.map(1..30, fn n -> tagged(@bare, 1_782_400_000 + div(n, 10)) end)
+
+      one_by_one = Enum.reduce(lines, Session.new(), &Session.decode(&2, [&1]))
+      assert {"1782400003", %DateTime{}} = one_by_one.time_cache
+
+      {a, _} = Session.flush(one_by_one)
+      {b, _} = Session.new() |> Session.decode(lines) |> Session.flush()
+      assert a == b
+      assert length(a) == 30
+    end
+
     test "an empty read changes nothing" do
       session = Session.new() |> Session.decode([line(1)])
       assert Session.decode(session, []) == session

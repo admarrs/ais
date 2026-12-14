@@ -105,6 +105,9 @@ defmodule ExAIS.Decoder.Session do
             groups: %{},
             latest: DateTime.from_unix!(0),
             last_stamp: 0,
+            # The last `c:` value and its time, so a feed read a line at a time does not parse
+            # the same time again for every line.
+            time_cache: nil,
             # Decoded messages not yet taken, newest first, so adding a read is cheap.
             held: [],
             # Length of `held`, kept so `ready?/1` does not have to count.
@@ -120,6 +123,7 @@ defmodule ExAIS.Decoder.Session do
             groups: map(),
             latest: DateTime.t(),
             last_stamp: non_neg_integer(),
+            time_cache: {binary(), DateTime.t()} | nil,
             held: [map()],
             count: non_neg_integer()
           }
@@ -185,16 +189,18 @@ defmodule ExAIS.Decoder.Session do
       latest: session.latest,
       bare_sentences: false,
       strict: session.strict,
-      text_padding: session.text_padding || :join
+      text_padding: session.text_padding || :join,
+      time_cache: session.time_cache
     }
 
-    {decoded, groups, latest} = Core.decode_messages(lines, state, session.msg_types)
+    {decoded, groups, latest, time_cache} = Core.decode_lines(lines, state, session.msg_types)
 
     %{
       session
       | groups: Core.prune_groups(groups),
         latest: latest,
         last_stamp: last_stamp,
+        time_cache: time_cache,
         held: :lists.reverse(decoded, session.held),
         count: session.count + length(decoded)
     }

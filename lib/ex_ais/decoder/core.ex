@@ -64,6 +64,15 @@ defmodule ExAIS.Decoder.Core do
   end
 
   def decode_messages(msgs, state, msg_types) do
+    {decoded, groups, latest, _cache} = decode_lines(msgs, state, msg_types)
+    {decoded, groups, latest}
+  end
+
+  # `decode_messages/3` that also takes the `c:` time cache in `state[:time_cache]` and returns the
+  # new one, for a caller that decodes a feed in short reads and would otherwise start every read
+  # with an empty cache, parsing the same time again for every line.
+  @doc false
+  def decode_lines(msgs, state, msg_types) do
     msgs = if state[:bare_sentences], do: elem(stamp_bare_sentences(msgs), 0), else: msgs
 
     opts = [
@@ -73,19 +82,21 @@ defmodule ExAIS.Decoder.Core do
 
     # One pass: the groups, the latest time and the last `c:` time seen travel with the list, and
     # a line that decodes to nothing is never added to it.
-    {decoded, groups, latest, _cache} =
-      Enum.reduce(msgs, {[], state[:groups], state[:latest], nil}, fn msg, {out, g, l, cache} ->
-        case decode_line(msg, g, l, cache, msg_types, opts) do
-          {nil, g, l, cache} -> {out, g, l, cache}
-          {decoded, g, l, cache} -> {[decoded | out], g, l, cache}
+    {decoded, groups, latest, cache} =
+      Enum.reduce(
+        msgs,
+        {[], state[:groups], state[:latest], state[:time_cache]},
+        fn msg, {out, g, l, cache} ->
+          case decode_line(msg, g, l, cache, msg_types, opts) do
+            {nil, g, l, cache} -> {out, g, l, cache}
+            {decoded, g, l, cache} -> {[decoded | out], g, l, cache}
+          end
         end
-      end)
+      )
 
-    {:lists.reverse(decoded), groups, latest}
+    {:lists.reverse(decoded), groups, latest, cache}
   end
 
-  # The common line, a tag block and one complete sentence, is read once by `Line`. Anything
-  # `Line` is not sure about goes to the general path, which stays the reference.
   # `latest` is a `DateTime` by contract. If it is not, the general path decides what happens (it
   # drops the line and logs), exactly as it always did.
   defp fast_decode(msg, %DateTime{}, cache, msg_types, opts),
@@ -423,6 +434,13 @@ defmodule ExAIS.Decoder.Core do
   end
 
   def prune_groups(groups) do
+    # With nothing pending there is nothing to drop, and the result is the same map.
+    if Enum.all?(groups, fn {_provider, pending} -> map_size(pending) == 0 end),
+      do: groups,
+      else: prune_pending(groups)
+  end
+
+  defp prune_pending(groups) do
     now = DateTime.now!("Etc/UTC")
 
     groups
