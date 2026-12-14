@@ -261,6 +261,41 @@ Pass `msg_types: [1, 2, 3, 18]` to a decoder, or a list to the pure functions, t
 some. The fields of each type, the units, and the "not available" values (which are returned as
 the number they encode, such as longitude `181.0`) are in the `ExAIS.Data.Ais` documentation.
 
+## Upgrading
+
+The [CHANGELOG](CHANGELOG.md) has every change. This section is what to check in your own code.
+The public API only grew: every function that changed gained an optional trailing `opts`
+argument, so no call needs to change.
+
+### From 0.2.8 to 0.3.0
+
+- **Types 22 and 23 coordinates change value.** `ne_lat`, `ne_lon`, `sw_lat` and `sw_lon` were
+  divided as 1/10 000 minute and are now correct 1/10 minute degrees, and signed; 181 / 91
+  ("not available") decode to `nil`. Re-check anything stored or compared against old values.
+- **Types 20 and 22 have `mmsi`**, a string like every other type. `id` still works but is
+  deprecated.
+- **`decode_nmea/2` error shape.** An empty payload, or a type 6 payload that cannot be decoded,
+  returns `{:error, {:invalid, sentence}}`. It returned `{:error, sentence}`. Match on both if
+  you handle errors, or on `{:error, _}`.
+- **Lines that used to be lost now decode, and bad lines no longer lose a batch.** CRLF-terminated
+  lines decode, a `c:` tag that is not a time no longer raises (the receive time is used), and a
+  line that raises is dropped on its own instead of taking its whole read with it.
+- **Multi-sentence messages** are reassembled by fragment number, accept out-of-order fragments,
+  and ignore duplicates. The `groups` state kept by `decode_message/4` and the decoder is not
+  compatible with 0.2.x: do not carry a stored `groups` across the upgrade.
+- **New options, off by default:** `strict: true` and `bare_sentences: true`.
+
+### After 0.3.0 (unreleased)
+
+- **New keys, nothing removed:** `rate_of_turn` (types 1-3), `name` (type 21), and
+  `manufacturer_id`, `unit_model_code` and `serial_number` (type 24 part B).
+- **A type 21 name extension of the full length is no longer cut short**, so `name_extension` and
+  `assembled_name` can be longer than before.
+- **`bare_sentences: true` stamps in microseconds:** `:c` is 16 digits (it was 10) and
+  `:timestamp` has microsecond precision.
+- **Messages that were lost now decode** when their fill-bit count was wrong for a payload that
+  exactly fills its type.
+
 ## Development
 
 ```bash
