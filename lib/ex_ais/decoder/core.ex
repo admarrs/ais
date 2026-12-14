@@ -84,6 +84,12 @@ defmodule ExAIS.Decoder.Core do
   # batch. A line that raises is dropped and logged instead, like a line that fails its
   # checksum. The state is immutable, so the groups are exactly as they were before the line.
   def decode_message(msg, %{groups: groups, latest: latest}, msg_types, opts \\ []) do
+    decode_message_general(msg, groups, latest, msg_types, opts)
+  end
+
+  # The general path, and the reference any faster path must agree with line for line.
+  @doc false
+  def decode_message_general(msg, groups, latest, msg_types, opts) do
     msg = trim_line_end(msg)
 
     with [sentence | _] <- match_sentence(msg),
