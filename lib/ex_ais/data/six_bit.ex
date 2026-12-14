@@ -10,14 +10,35 @@ defmodule ExAIS.Data.SixBit do
   """
   @spec decode(binary() | maybe_improper_list()) :: bitstring()
   def decode(string) when is_binary(string) do
-    to_charlist(string)
-    |> decode
+    # ASCII payloads (every valid one) are read byte by byte. `to_charlist/1` reads UTF-8 code
+    # points instead, so a payload with a byte above 127 takes the original route to keep its
+    # result (and its error for invalid UTF-8) exactly as it was.
+    case decode_ascii(string, <<>>) do
+      :non_ascii -> string |> to_charlist() |> decode()
+      bits -> bits
+    end
   end
 
   def decode(list) when is_list(list) do
     Enum.map(list, &convert/1)
     |> :erlang.list_to_bitstring()
   end
+
+  # Four characters at a time so the accumulator is appended to once per 24 bits.
+  defp decode_ascii(<<a, b, c, d, rest::binary>>, acc)
+       when a < 128 and b < 128 and c < 128 and d < 128 do
+    decode_ascii(rest, <<acc::bitstring, six(a)::6, six(b)::6, six(c)::6, six(d)::6>>)
+  end
+
+  defp decode_ascii(<<a, rest::binary>>, acc) when a < 128,
+    do: decode_ascii(rest, <<acc::bitstring, six(a)::6>>)
+
+  defp decode_ascii(<<>>, acc), do: acc
+  defp decode_ascii(_non_ascii, _acc), do: :non_ascii
+
+  # The same arithmetic as `convert/1`; the 6 bit field truncates out-of-range values alike.
+  defp six(char) when char - 48 > 40, do: char - 56
+  defp six(char), do: char - 48
 
   @doc """
   Converts a single character.
