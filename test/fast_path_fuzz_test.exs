@@ -17,7 +17,8 @@ defmodule ExAIS.FastPathFuzzTest do
   alias ExAIS.MessageFixtures
 
   @all Ais.all_msg_types()
-  @rounds 6
+  # `FUZZ_ROUNDS=2000 mix test test/fast_path_fuzz_test.exs` for a long run.
+  @rounds String.to_integer(System.get_env("FUZZ_ROUNDS", "40"))
 
   @tags [
     "c:1700000000",
@@ -35,6 +36,9 @@ defmodule ExAIS.FastPathFuzzTest do
     "x:1,c:1700000000",
     "d:a,n:1,r:2,c:1700000000",
     "c:1700000000,c:1700000001",
+    "s:!AIVDM,c:1700000000",
+    "s:x!BSVDO,c:1700000000",
+    "t:a!ANVDMb,c:1700000000",
     "s:a,s:b,c:1700000000",
     "",
     "c:",
@@ -54,6 +58,17 @@ defmodule ExAIS.FastPathFuzzTest do
     sum |> Integer.to_string(16) |> String.pad_leading(2, "0")
   end
 
+  # Recompute the checksum of the sentence at the end of the line, so a mutation that would only
+  # have been rejected for its checksum is judged on the rest of the line.
+  defp fix_checksum(line) do
+    with [before, rest] <- :binary.split(line, "!"),
+         [body, _old] <- String.split(rest, "*", parts: 2) do
+      before <> "!" <> body <> "*" <> xor_hex(body)
+    else
+      _ -> line
+    end
+  end
+
   defp tag_line(line) do
     tags = Enum.random(@tags)
     hex = Enum.random([xor_hex(tags), xor_hex(tags), String.downcase(xor_hex(tags)), "zz", "0"])
@@ -63,70 +78,60 @@ defmodule ExAIS.FastPathFuzzTest do
   defp mutate(line) do
     size = byte_size(line)
     pos = :rand.uniform(max(size, 1)) - 1
-
-    case :rand.uniform(11) do
-      1 ->
-        binary_part(line, 0, pos)
-
-      2 ->
-        binary_part(line, 0, pos) <> binary_part(line, min(pos + 1, size), max(size - pos - 1, 0))
-
-      3 ->
-        binary_part(line, 0, pos) <>
-          <<Enum.random(~c",*\\\n!:" ++ [0, 200, 255])>> <> binary_part(line, pos, size - pos)
-
-      4 ->
-        line <> Enum.random(["\r", "\n", "\r\n", " ", "\t", "\\"])
-
-      5 ->
-        String.replace(
-          line,
-          "AIVDM",
-          Enum.random(["AIVDO", "ABVDM", "BSVDO", "ANVDM", "GPVDM", "AIVDX"]),
-          global: false
-        )
-
-      6 ->
-        String.replace(
-          line,
-          ",1,1,",
-          Enum.random([",2,1,", ",1,2,", ",0,0,", ",1,1,3,", ",1,", ",,,"]),
-          global: false
-        )
-
-      7 ->
-        String.replace(line, ~r/\*[0-9A-F]{2}$/, "*" <> Enum.random(["00", "zz", "5", "", "abc"]))
-
-      8 ->
-        String.replace(line, ",0*", "," <> Enum.random(["1", "5", "6", "x", ""]) <> "*",
-          global: false
-        )
-
-      9 ->
-        line <> line
-
-      10 ->
-        String.upcase(line)
-
-      11 ->
-        binary_part(line, 0, pos) <> "é" <> binary_part(line, pos, size - pos)
-    end
+    mutation(:rand.uniform(12), line, pos, size)
   end
 
+  defp mutation(1, line, pos, _size), do: binary_part(line, 0, pos)
+
+  defp mutation(2, line, pos, size),
+    do: binary_part(line, 0, pos) <> binary_part(line, min(pos + 1, size), max(size - pos - 1, 0))
+
+  defp mutation(3, line, pos, size) do
+    byte = Enum.random(~c",*\\\n!:" ++ [0, 200, 255])
+    binary_part(line, 0, pos) <> <<byte>> <> binary_part(line, pos, size - pos)
+  end
+
+  defp mutation(4, line, _pos, _size),
+    do: line <> Enum.random(["\r", "\n", "\r\n", " ", "\t", "\\"])
+
+  defp mutation(5, line, _pos, _size) do
+    other = Enum.random(["AIVDO", "ABVDM", "BSVDO", "ANVDM", "GPVDM", "AIVDX"])
+    String.replace(line, "AIVDM", other, global: false)
+  end
+
+  defp mutation(6, line, _pos, _size) do
+    counts = Enum.random([",2,1,", ",1,2,", ",0,0,", ",1,1,3,", ",1,", ",,,"])
+    String.replace(line, ",1,1,", counts, global: false)
+  end
+
+  defp mutation(7, line, _pos, _size) do
+    String.replace(line, ~r/\*[0-9A-F]{2}$/, "*" <> Enum.random(["00", "zz", "5", "", "abc"]))
+  end
+
+  defp mutation(8, line, _pos, _size) do
+    padding = Enum.random(["1", "5", "6", "x", ""])
+    String.replace(line, ",0*", "," <> padding <> "*", global: false)
+  end
+
+  defp mutation(9, line, _pos, _size), do: line <> line
+  defp mutation(10, line, _pos, _size), do: String.upcase(line)
+
+  defp mutation(12, line, pos, size),
+    do: binary_part(line, 0, pos) <> " " <> binary_part(line, pos, size - pos)
+
+  defp mutation(11, line, pos, size),
+    do: binary_part(line, 0, pos) <> "é" <> binary_part(line, pos, size - pos)
+
   # The time of a tag block that cannot be used is the moment of the call, so two runs differ in it.
-  defp comparable({decoded, %{groups: groups}}) do
-    decoded =
-      cond do
-        is_nil(decoded) ->
-          nil
+  defp comparable({decoded, %{groups: groups, latest: latest}}) do
+    # A tag block that cannot be used makes `:timestamp`, and so `latest`, the time of the call.
+    deterministic? =
+      is_nil(decoded) or
+        (decoded[:c] && byte_size(decoded.c) in [10, 16] &&
+           match?({_, ""}, Integer.parse(decoded.c)))
 
-        decoded[:c] && byte_size(decoded.c) in [10, 16] &&
-            match?({_, ""}, Integer.parse(decoded.c)) ->
-          decoded
-
-        true ->
-          Map.delete(decoded, :timestamp)
-      end
+    {decoded, latest} =
+      if deterministic?, do: {decoded, latest}, else: {Map.delete(decoded, :timestamp), nil}
 
     groups =
       Map.new(groups, fn {provider, entries} ->
@@ -136,7 +141,7 @@ defmodule ExAIS.FastPathFuzzTest do
          end)}
       end)
 
-    {decoded, groups}
+    {decoded, groups, latest}
   end
 
   test "agrees with the general path on mutated real lines" do
@@ -155,6 +160,7 @@ defmodule ExAIS.FastPathFuzzTest do
             candidate =
               line
               |> mutate()
+              |> then(&if(:rand.uniform() < 0.5, do: fix_checksum(&1), else: &1))
               |> then(&if(:rand.uniform() < 0.85, do: tag_line(&1), else: &1))
               |> mutate()
 

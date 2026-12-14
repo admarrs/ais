@@ -8,6 +8,7 @@ defmodule ExAIS.Decoder.Core do
 
   alias ExAIS.Data.Ais
   alias ExAIS.Data.Fragments
+  alias ExAIS.Data.Line
   alias ExAIS.Data.NMEA
 
   @regex ~r/^\\[A-Za-z]:[^\\,*]+(?:,[A-Za-z]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AB|AD|AI|AN|AR|AS|AT|AX|BS|SA)VD[MO]),[^
@@ -70,24 +71,52 @@ defmodule ExAIS.Decoder.Core do
       text_padding: Ais.text_padding!(Map.get(state, :text_padding, :join))
     ]
 
-    # One pass: the groups and the latest time travel with the list, and a line that decodes to
-    # nothing is never added to it.
-    {decoded, groups, latest} =
-      Enum.reduce(msgs, {[], state[:groups], state[:latest]}, fn msg, {out, groups, latest} ->
-        case decode_message_general(msg, groups, latest, msg_types, opts) do
-          {nil, %{groups: groups, latest: latest}} -> {out, groups, latest}
-          {decoded, %{groups: groups, latest: latest}} -> {[decoded | out], groups, latest}
+    # One pass: the groups, the latest time and the last `c:` time seen travel with the list, and
+    # a line that decodes to nothing is never added to it.
+    {decoded, groups, latest, _cache} =
+      Enum.reduce(msgs, {[], state[:groups], state[:latest], nil}, fn msg, {out, g, l, cache} ->
+        case decode_line(msg, g, l, cache, msg_types, opts) do
+          {nil, g, l, cache} -> {out, g, l, cache}
+          {decoded, g, l, cache} -> {[decoded | out], g, l, cache}
         end
       end)
 
     {:lists.reverse(decoded), groups, latest}
   end
 
+  # The common line, a tag block and one complete sentence, is read once by `Line`. Anything
+  # `Line` is not sure about goes to the general path, which stays the reference.
+  # `latest` is a `DateTime` by contract. If it is not, the general path decides what happens (it
+  # drops the line and logs), exactly as it always did.
+  defp fast_decode(msg, %DateTime{}, cache, msg_types, opts),
+    do: Line.decode(msg, msg_types, opts, cache)
+
+  defp fast_decode(_msg, _latest, cache, _msg_types, _opts), do: {:slow, cache}
+
+  defp decode_line(msg, groups, latest, cache, msg_types, opts) do
+    msg = trim_line_end(msg)
+
+    case fast_decode(msg, latest, cache, msg_types, opts) do
+      {{:ok, decoded}, cache} ->
+        {decoded, groups, update_latest(latest, decoded), cache}
+
+      {:error, cache} ->
+        {nil, groups, latest, cache}
+
+      {:slow, cache} ->
+        {decoded, %{groups: groups, latest: latest}} =
+          decode_message_general(msg, groups, latest, msg_types, opts)
+
+        {decoded, groups, latest, cache}
+    end
+  end
+
   # Decoding runs inside a task, so an exception that escapes here loses every message in the
   # batch. A line that raises is dropped and logged instead, like a line that fails its
   # checksum. The state is immutable, so the groups are exactly as they were before the line.
   def decode_message(msg, %{groups: groups, latest: latest}, msg_types, opts \\ []) do
-    decode_message_general(msg, groups, latest, msg_types, opts)
+    {decoded, groups, latest, _cache} = decode_line(msg, groups, latest, nil, msg_types, opts)
+    {decoded, %{groups: groups, latest: latest}}
   end
 
   # The general path, and the reference any faster path must agree with line for line.
