@@ -103,8 +103,9 @@ defmodule ExAIS.Data.Decoders.WeatherReport do
       horizontal_visibility: horizontal_visibility,
       humidity: humidity,
       ice: ice,
-      longitude: longitude / 600_000.0,
-      latitude: latitude / 600_000.0,
+      # 1/1000 of a minute (IMO SN.1/Circ.289), not the 1/10 000 minute of types 1 to 4.
+      longitude: longitude / 60_000.0,
+      latitude: latitude / 60_000.0,
       pos_accuracy: pos_accuracy,
       precipitation_type: precipitation_type,
       salinity: salinity,

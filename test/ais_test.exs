@@ -103,8 +103,11 @@ defmodule ExAIS.AisTest do
       assert attr.horizontal_visibility == 127
       assert attr.humidity == 60
       assert attr.ice == 3
-      assert attr.latitude == -5.205781666666667
-      assert attr.longitude == -7.30111
+      # In 1/1000 of a minute (IMO SN.1/Circ.289). MMSI 997251110 is an aid to navigation with
+      # country code 725, Chile: 52.06 S, 73.01 W is in the Chilean channels. This test used to
+      # expect a tenth of that, 5.2 S, 7.3 W, which is in the South Atlantic.
+      assert_in_delta attr.latitude, -52.05781666666667, 1.0e-9
+      assert_in_delta attr.longitude, -73.0111, 1.0e-9
       assert attr.mmsi == "997251110"
       assert attr.msg_type == 8
       assert attr.pos_accuracy == 0
