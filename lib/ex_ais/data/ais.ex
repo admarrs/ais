@@ -98,6 +98,9 @@ defmodule ExAIS.Data.Ais do
       for a payload that matches no message layout. By default (`false`) such payloads are
       decoded as far as possible: an unmatched layout returns `{:ok, %{msg_type: type}}` and
       unexpected characters are converted regardless. The default is kept for compatibility.
+      Strict mode also always honours the sentence's fill-bit count; by default the count is
+      ignored for a payload that is exactly the minimum length of its type, where it cannot
+      be right.
 
     * `:text_padding` - what `@` means in the fixed-width text fields (ship and aid names, call
       signs and destinations). `@` is the six-bit padding character and ITU-R M.1371-6
@@ -107,9 +110,6 @@ defmodule ExAIS.Data.Ais do
       becomes `HAN KANG NO3`; padding on the left (`@@K780A`) is still skipped. The type 21 name
       extension follows the same rule. The free text of types 12 and 14 and the type 24 vendor
       id (which ends in a binary model and serial number) are not padding and are never affected.
-      Strict mode also always honours the sentence's fill-bit count; by default the count is
-      ignored for a payload that is exactly the minimum length of its type, where it cannot
-      be right.
   """
   @spec parse(binary() | charlist(), non_neg_integer() | binary(), [non_neg_integer()], keyword()) ::
           {:invalid, %{}} | {:ok, any()}

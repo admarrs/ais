@@ -203,7 +203,7 @@ defmodule ExAIS.Decoder do
   end
 
   def decode_messages(msgs, state, msg_types) do
-    msgs = if state[:bare_sentences], do: Enum.map(msgs, &stamp_bare_sentence/1), else: msgs
+    msgs = if state[:bare_sentences], do: elem(stamp_bare_sentences(msgs), 0), else: msgs
     opts = [strict: state[:strict] == true, text_padding: state[:text_padding]]
 
     {decoded, %{groups: groups, latest: latest}} =
