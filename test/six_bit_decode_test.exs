@@ -25,6 +25,22 @@ defmodule ExAIS.SixBitDecodeTest do
     end
   end
 
+  test "agrees on valid payloads of every length" do
+    :rand.seed(:exsss, {3, 2, 1})
+
+    for length <- 0..130, _ <- 1..20 do
+      payload = for _ <- 1..length//1, into: "", do: <<47 + :rand.uniform(73)>>
+      assert SixBit.decode(payload) == reference(payload)
+    end
+  end
+
+  test "agrees at the edges of the armoured range, in every position of an eight byte step" do
+    for edge <- [0, 47, 48, 87, 88, 119, 120, 127], position <- 0..16 do
+      payload = String.duplicate("A", position) <> <<edge>> <> String.duplicate("w", 9)
+      assert SixBit.decode(payload) == reference(payload)
+    end
+  end
+
   test "agrees on every single ASCII character" do
     for char <- 0..127 do
       payload = <<char>>

@@ -24,7 +24,17 @@ defmodule ExAIS.Data.SixBit do
     |> :erlang.list_to_bitstring()
   end
 
-  # Four characters at a time so the accumulator is appended to once per 24 bits.
+  # Eight characters at a time, then four, so the accumulator is appended to once per 48 bits.
+  defp decode_ascii(<<a, b, c, d, e, f, g, h, rest::binary>>, acc)
+       when a < 128 and b < 128 and c < 128 and d < 128 and e < 128 and f < 128 and g < 128 and
+              h < 128 do
+    decode_ascii(
+      rest,
+      <<acc::bitstring, six(a)::6, six(b)::6, six(c)::6, six(d)::6, six(e)::6, six(f)::6,
+        six(g)::6, six(h)::6>>
+    )
+  end
+
   defp decode_ascii(<<a, b, c, d, rest::binary>>, acc)
        when a < 128 and b < 128 and c < 128 and d < 128 do
     decode_ascii(rest, <<acc::bitstring, six(a)::6, six(b)::6, six(c)::6, six(d)::6>>)
@@ -35,6 +45,8 @@ defmodule ExAIS.Data.SixBit do
 
   defp decode_ascii(<<>>, acc), do: acc
   defp decode_ascii(_non_ascii, _acc), do: :non_ascii
+
+  @compile {:inline, six: 1}
 
   # The same arithmetic as `convert/1`; the 6 bit field truncates out-of-range values alike.
   defp six(char) when char - 48 > 40, do: char - 56
