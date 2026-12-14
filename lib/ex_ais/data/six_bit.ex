@@ -5,7 +5,7 @@ defmodule ExAIS.Data.SixBit do
 
   @doc """
   ## Example
-      iex> SixBit.decode('14eG')
+      iex> SixBit.decode(~c"14eG")
       <<4, 75, 87>>
   """
   @spec decode(binary() | maybe_improper_list()) :: bitstring()
@@ -33,8 +33,15 @@ defmodule ExAIS.Data.SixBit do
     <<char6bit::size(6)>>
   end
 
+  @text_padding_key :ex_ais_text_padding
+
   @doc """
-  Converts a 6bit value to a 8bit ASCII string.
+  Converts a 6bit value to a 8bit ASCII string, with the `@` handling of the current text mode.
+
+  The mode is `:join` (the default): every `@` is removed and the pieces are joined, so
+  `AB@CD` is `"ABCD"`. `ExAIS.Data.Ais.parse/4` sets it to `:end` for the `text_padding: :end`
+  option. Use `get_string/3` to choose a mode explicitly.
+
   ## Examples
       iex> SixBit.get_string(1584874876404, 42)
       "WDA9674"
@@ -42,12 +49,57 @@ defmodule ExAIS.Data.SixBit do
       "MT.MITCHELL"
   """
   @spec get_string(integer(), non_neg_integer()) :: binary()
-  def get_string(value, length) do
+  def get_string(value, length),
+    do: get_string(value, length, Process.get(@text_padding_key, :join))
+
+  @doc """
+  Converts a 6bit value to a 8bit ASCII string, choosing what `@` means.
+
+  `@` is the padding character. With `:join` every `@` is removed and the pieces are joined.
+  With `:end` the string ends at the first `@` after its text (ITU-R M.1371-6 Annex 8 puts
+  unused characters at the end of the string), and anything after it is dropped. Some senders
+  pad on the left, so with `:end` leading `@` are skipped first.
+
+  ## Examples
+      iex> SixBit.get_string(0b000001_000010_000000_000011, 24, :join)
+      "ABC"
+      iex> SixBit.get_string(0b000001_000010_000000_000011, 24, :end)
+      "AB"
+      iex> SixBit.get_string(0b000000_000000_000001_000010, 24, :end)
+      "AB"
+  """
+  @spec get_string(integer(), non_neg_integer(), :join | :end) :: binary()
+  def get_string(value, length, :join), do: value |> characters(length) |> String.replace("@", "")
+
+  def get_string(value, length, :end) do
+    value
+    |> characters(length)
+    |> String.trim_leading("@")
+    |> String.split("@", parts: 2)
+    |> hd()
+  end
+
+  @doc false
+  # Runs `fun` with `mode` as the text mode of `get_string/2`, then restores the previous mode.
+  # The mode is per process, so concurrent decoders do not affect each other.
+  @spec with_text_padding(:join | :end, (-> result)) :: result when result: var
+  def with_text_padding(mode, fun) when mode in [:join, :end] do
+    previous = Process.put(@text_padding_key, mode)
+
+    try do
+      fun.()
+    after
+      if previous == nil,
+        do: Process.delete(@text_padding_key),
+        else: Process.put(@text_padding_key, previous)
+    end
+  end
+
+  defp characters(value, length) do
     chunks(<<value::size(length)>>, 6)
     |> Enum.filter(fn x -> bit_size(x) == 6 end)
     |> Enum.map(&bitstring_to_binary/1)
     |> Enum.map_join(&get_character/1)
-    |> String.replace("@", "")
   end
 
   @doc """

@@ -47,6 +47,10 @@ defmodule ExAIS.Decoder do
   is not guaranteed to be the greatest `:timestamp` decoded, and a multi-sentence message split
   across two overlapping reads can be lost.
 
+  Set `text_padding: :end` to end names, call signs and destinations at the first `@` instead of
+  joining the pieces around it (`HAN KANG NO3@@@@@@B-` is then `HAN KANG NO3`, not
+  `HAN KANG NO3B-`). See `ExAIS.Data.Ais.parse/4`. The default, `:join`, keeps the current output.
+
   Example:
 
     %{
@@ -58,7 +62,8 @@ defmodule ExAIS.Decoder do
       supervisor: Portal.TaskSupervisor,
       msg_types: [1, 2, 3],
       bare_sentences: false,
-      strict: false
+      strict: false,
+      text_padding: :join
     }
   """
   require Logger
@@ -199,7 +204,7 @@ defmodule ExAIS.Decoder do
 
   def decode_messages(msgs, state, msg_types) do
     msgs = if state[:bare_sentences], do: elem(stamp_bare_sentences(msgs), 0), else: msgs
-    opts = [strict: state[:strict] == true]
+    opts = [strict: state[:strict] == true, text_padding: state[:text_padding]]
 
     {decoded, %{groups: groups, latest: latest}} =
       Enum.map_reduce(msgs, %{groups: state[:groups], latest: state[:latest]}, fn m, acc ->
