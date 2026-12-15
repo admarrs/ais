@@ -163,6 +163,7 @@ end
 | `:msg_types` | no | all types, 1 to 27 | Only decode these message types |
 | `:bare_sentences` | no | `false` | Also decode `!AIVDM` lines with no tag block, stamping them with the receive time |
 | `:strict` | no | `false` | Drop payloads with characters outside the six-bit alphabet, that are too short for their type, or that match no layout |
+| `:text_padding` | no | `:join` | `:end` ends names, call signs and destinations at the first `@` padding character; `:join` joins the text either side of it. Any other value raises `ArgumentError` at startup |
 
 To run more than one decoder under one supervisor, give each its own child id:
 
@@ -285,8 +286,11 @@ argument, so no call needs to change.
   compatible with 0.2.x: do not carry a stored `groups` across the upgrade.
 - **New options, off by default:** `strict: true` and `bare_sentences: true`.
 
-### After 0.3.0 (unreleased)
+### From 0.3.0 to 0.4.0
 
+- **Weather report positions change value.** `latitude` and `longitude` of DAC 1 FI 31 weather
+  reports were ten times too small and are now correct. Re-check anything stored or compared
+  against old values.
 - **New keys, nothing removed:** `rate_of_turn` (types 1-3), `name` (type 21), and
   `manufacturer_id`, `unit_model_code` and `serial_number` (type 24 part B).
 - **A type 21 name extension of the full length is no longer cut short**, so `name_extension` and
@@ -295,6 +299,13 @@ argument, so no call needs to change.
   `:timestamp` has microsecond precision.
 - **Messages that were lost now decode** when their fill-bit count was wrong for a payload that
   exactly fills its type.
+- **Lines with other tag-block letters now decode.** A tag block with `d:`, `n:`, `r:` or any
+  other letter used to drop the whole line silently. `d`, `n` and `r` are returned as raw
+  strings, and a tag value containing a colon (`s:host:1`) is kept whole.
+- **More lines decode.** Sentences from the talkers `AD`, `AR`, `AS`, `AT`, `AX` and `SA` (as
+  well as `AI`, `AB`, `BS` and `AN`), and tagged lines with extra fields after the checksum,
+  used to be dropped silently.
+- **New option, off by default:** `text_padding: :end`.
 
 ## Development
 

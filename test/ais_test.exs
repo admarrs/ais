@@ -54,9 +54,9 @@ defmodule ExAIS.AisTest do
     test "processes when FI = 10 (GLA Electrical message)" do
       # Example AIS VDM payload from a real GLA AtoN (FI=10)
       {:ok, sentence} =
-        ExAIS.Data.NMEA.parse("!AIVDM,1,1,,A,6>jCKIkfJjOt>db;q700@20,2*16")
+        NMEA.parse("!AIVDM,1,1,,A,6>jCKIkfJjOt>db;q700@20,2*16")
 
-      {:ok, attr} = ExAIS.Data.Ais.parse(sentence.payload, sentence.padding)
+      {:ok, attr} = Ais.parse(sentence.payload, sentence.padding)
 
       assert attr.msg_type == 6
       assert attr.destination_id == 999_999_999

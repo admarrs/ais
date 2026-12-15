@@ -5,7 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-15
+
+### Breaking changes
+
+- **DAC 1 FI 31 weather report positions are now correct.** The `latitude` and `longitude`
+  fields are 1/1000 minute values (IMO SN.1/Circ.289) and were divided as 1/10 000 minute, so
+  every weather report position was ten times too small. Re-check anything stored or compared
+  against old values. (#71)
 
 ### Added
 
@@ -17,8 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `aid_name` stays the raw integer. (#64)
 - Tag-block letters `d` (destination), `n` (line count) and `r` (relative time) are returned as
   raw strings, like `s`, `q` and `t`. (#66)
-- Documentation: a README with setup, options, the processor protocol, tag blocks and the
-  supported message types, and `@doc` for the public functions of `ExAIS.Decoder`.
+- `text_padding: :end` option for `Ais.parse/4` and `ExAIS.Decoder`: fixed-width text fields
+  (names, call signs, destinations, the type 21 name extension) end at the first `@` padding
+  character instead of joining the text either side of it, so `HAN KANG NO3@@@@@@B-` decodes as
+  `HAN KANG NO3`, not `HAN KANG NO3B-`. The default, `:join`, keeps the current output. Any
+  other value raises `ArgumentError`, and the decoder refuses to start with one. (#68)
+- Documentation: a README with setup, options, the processor protocol, tag blocks, the
+  supported message types and an Upgrading section, and `@doc` for the public functions of
+  `ExAIS.Decoder`. (#69)
 
 ### Changed
 
@@ -38,12 +51,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A tag block with a letter other than `p, s, g, c, t, q` no longer silences the line. A tag value
   that contains a colon (`s:host:1`) is kept whole, and a `c:` value that contains a colon keeps
   the raw `:c` and uses the receive time. (#66)
+- Sentences from every AIS talker ID in IEC 61162-1 (`AB`, `AD`, `AI`, `AN`, `AR`, `AS`, `AT`,
+  `AX`, `BS` and `SA`) are decoded. Only `AI`, `AB`, `BS` and `AN` were accepted, and the
+  others were dropped silently. Parts of one message from different talkers are not
+  joined. (#73)
+- A tagged line with extra comma-separated fields after the checksum
+  (`*5B,s36310,d-081,T59.01777335`), as some receivers append, is decoded instead of dropped
+  silently. The extra fields are ignored. (#76)
 
 ### Internal
 
 - Tests: types 7, 13, 15 and 25-27, the reserved types and the NMEA parser's rejections, the
   decoder's tag-block and group handling, and the `ExAIS.Decoder` process (decoding, batching,
   pruning and a failing task). (#55, #57, #58, #59, #60, #61)
+- The `ExAIS.Data.SixBit` doctests now run. (#68)
+- Tests for rare inputs the suite did not reach: tag values that look like a sentence start, a
+  backslash in a payload, a bad checksum on the first part of a `g:` group, and fill-bit counts
+  outside 0 to 5. (#77)
 
 ## [0.3.0] - 2026-12-10
 
@@ -189,6 +213,7 @@ No code changes; version bump only.
 
 See the git history.
 
+[0.4.0]: https://github.com/admarrs/ais/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/admarrs/ais/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/admarrs/ais/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/admarrs/ais/compare/v0.2.6...v0.2.7
