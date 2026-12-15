@@ -95,6 +95,33 @@ defmodule ExAIS.SixBitTextTest do
       assert_raise RuntimeError, fn -> SixBit.with_text_padding(:end, fn -> raise "boom" end) end
       assert SixBit.get_string(value, 42) == "ABCD"
     end
+
+    test "with_text_padding(:join) leaves the process alone when nothing is set" do
+      value = text_value("AB@CD", 7)
+      refute Process.get(:ex_ais_text_padding)
+
+      assert SixBit.with_text_padding(:join, fn ->
+               refute Process.get(:ex_ais_text_padding)
+               SixBit.get_string(value, 42)
+             end) == "ABCD"
+
+      refute Process.get(:ex_ais_text_padding)
+      assert_raise RuntimeError, fn -> SixBit.with_text_padding(:join, fn -> raise "boom" end) end
+      refute Process.get(:ex_ais_text_padding)
+    end
+
+    test "with_text_padding(:join) inside an :end scope still forces :join, and restores :end" do
+      value = text_value("AB@CD", 7)
+
+      SixBit.with_text_padding(:end, fn ->
+        assert SixBit.with_text_padding(:join, fn ->
+                 assert Process.get(:ex_ais_text_padding) == :join
+                 SixBit.get_string(value, 42)
+               end) == "ABCD"
+
+        assert Process.get(:ex_ais_text_padding) == :end
+      end)
+    end
   end
 
   describe "decoded messages" do
