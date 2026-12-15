@@ -44,6 +44,9 @@ jobs:
       - run: mix compile --warnings-as-errors
         if: ${{ matrix.lint }}
 
+      - run: mix credo --strict
+        if: ${{ matrix.lint }}
+
       - run: mix test
         if: ${{ ! matrix.lint }}
 
