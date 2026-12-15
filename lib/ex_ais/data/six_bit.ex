@@ -10,14 +10,47 @@ defmodule ExAIS.Data.SixBit do
   """
   @spec decode(binary() | maybe_improper_list()) :: bitstring()
   def decode(string) when is_binary(string) do
-    to_charlist(string)
-    |> decode
+    # ASCII payloads (every valid one) are read byte by byte. `to_charlist/1` reads UTF-8 code
+    # points instead, so a payload with a byte above 127 takes the original route to keep its
+    # result (and its error for invalid UTF-8) exactly as it was.
+    case decode_ascii(string, <<>>) do
+      :non_ascii -> string |> to_charlist() |> decode()
+      bits -> bits
+    end
   end
 
   def decode(list) when is_list(list) do
     Enum.map(list, &convert/1)
     |> :erlang.list_to_bitstring()
   end
+
+  # Eight characters at a time, then four, so the accumulator is appended to once per 48 bits.
+  defp decode_ascii(<<a, b, c, d, e, f, g, h, rest::binary>>, acc)
+       when a < 128 and b < 128 and c < 128 and d < 128 and e < 128 and f < 128 and g < 128 and
+              h < 128 do
+    decode_ascii(
+      rest,
+      <<acc::bitstring, six(a)::6, six(b)::6, six(c)::6, six(d)::6, six(e)::6, six(f)::6,
+        six(g)::6, six(h)::6>>
+    )
+  end
+
+  defp decode_ascii(<<a, b, c, d, rest::binary>>, acc)
+       when a < 128 and b < 128 and c < 128 and d < 128 do
+    decode_ascii(rest, <<acc::bitstring, six(a)::6, six(b)::6, six(c)::6, six(d)::6>>)
+  end
+
+  defp decode_ascii(<<a, rest::binary>>, acc) when a < 128,
+    do: decode_ascii(rest, <<acc::bitstring, six(a)::6>>)
+
+  defp decode_ascii(<<>>, acc), do: acc
+  defp decode_ascii(_non_ascii, _acc), do: :non_ascii
+
+  @compile {:inline, six: 1}
+
+  # The same arithmetic as `convert/1`; the 6 bit field truncates out-of-range values alike.
+  defp six(char) when char - 48 > 40, do: char - 56
+  defp six(char), do: char - 48
 
   @doc """
   Converts a single character.
@@ -84,6 +117,14 @@ defmodule ExAIS.Data.SixBit do
   # The mode is per process, so concurrent decoders do not affect each other.
   @spec with_text_padding(:join | :end, (-> result)) :: result when result: var
   def with_text_padding(mode, fun) when mode in [:join, :end] do
+    # `:join` is what `get_string/2` does when nothing is set, so there is nothing to set and
+    # nothing to restore. Only a mode already set to something else takes the general route.
+    if mode == :join and Process.get(@text_padding_key) in [nil, :join],
+      do: fun.(),
+      else: with_mode(mode, fun)
+  end
+
+  defp with_mode(mode, fun) do
     previous = Process.put(@text_padding_key, mode)
 
     try do

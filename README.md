@@ -17,8 +17,9 @@ line of text into a map such as `%{msg_type: 1, mmsi: "366053209", longitude: -1
   providers, including their receive time.
 - Puts multi-sentence messages back together, with or without `g:` group tags, even when the
   fragments arrive out of order.
-- Two ways to use it: pure functions you call yourself, or a `GenServer` that decodes a stream
-  and hands the results to a processor of yours in batches.
+- Three ways to use it: pure functions you call yourself, a `Session` you own that keeps the
+  state between reads, or a `GenServer` that decodes a stream and hands the results to a processor
+  of yours in batches.
 - Optional strict mode that rejects malformed payloads, and an optional bare-sentence mode for
   feeds with no tag block.
 - No runtime dependencies.
@@ -65,10 +66,50 @@ ask for, or a payload too short for its type. `reason` carries what was parsed, 
 
 ## Usage
 
+### Choosing an approach
+
+| You have | Use | Why |
+|---|---|---|
+| One bare sentence, one tagged line, or a list you decode once | `ExAIS.Decoder.decode_nmea/3`, `decode_message/4`, `decode_messages/3` | No state to keep |
+| A file, or any `Enumerable` of lines | `ExAIS.Decoder.Session.stream/2` | One line of code; multi-sentence messages are put together for you. Use a small `:chunk_size` on a source that can go quiet |
+| A process of yours that reads a feed (a socket, a queue) | `ExAIS.Decoder.Session` | State between reads, in your process, in arrival order, no copy to and from another process |
+| A stream to decode while other processes consume the results in batches | The `ExAIS.Decoder` process | A supervised child that hands batches to a processor |
+
+### A session
+
+`ExAIS.Decoder.Session` is a struct you keep in your own loop. It holds the parts of multi-sentence
+messages that have not all arrived, keeps the stamps of bare sentences increasing from one read to
+the next, and holds decoded messages until you take them:
+
+```elixir
+alias ExAIS.Decoder.Session
+
+session = Session.new(bare_sentences: true)
+
+# in your read loop, with the lines you have just read:
+session = Session.decode(session, lines)
+{messages, session} = Session.flush(session)   # or Session.take/1 to get messages only once :batch_size or more are held
+```
+
+For a file, or any stream of lines, there is no loop to write:
+
+```elixir
+"feed.nmea"
+|> File.stream!()
+|> ExAIS.Decoder.Session.stream()
+|> Enum.each(&IO.inspect/1)
+```
+
+It takes the same options as the decoder (`:msg_types`, `:bare_sentences`, `:strict`,
+`:text_padding`) and drops the same kinds of line. A session belongs to the process that holds it: decoding
+runs in the calling process, so two feeds need two sessions. See `ExAIS.Decoder.Session` for taking
+messages in batches and for a socket loop.
+
 ### Pure functions
 
-Use these when you already have a process reading the feed (a socket, a file, a message
-queue) and want to keep control of the loop.
+Use these to decode a sentence or a list of lines you already have, and to keep the state of
+multi-sentence messages yourself. If you read a feed in a loop of your own, a session (above) keeps
+that state for you.
 
 | Function | Input | Returns |
 |---|---|---|
