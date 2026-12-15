@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `ExAIS.Decoder.Session`: a struct you keep in your own read loop. It carries the parts of
+  multi-sentence messages and the stamps of bare sentences from one read to the next, and holds
+  decoded messages until you `take/1` or `flush/1` them. `Session.stream/2` turns any enumerable of
+  lines into a lazy stream of decoded messages. It decodes in your process, in arrival order, with
+  the same options and the same kinds of dropped line as the decoder.
+
+### Changed
+
+- The decoding functions of `ExAIS.Decoder` (`decode_messages/3`, `decode_message/4`, `decode_nmea/3`,
+  `decode_tags/1`, `process_group/4`, `prune_groups/1`, `nmea_checksum/1`) now delegate to a new
+  internal module, with the same names, arities, results and documentation.
+
 ## [0.4.0] - 2026-12-15
 
 ### Breaking changes
