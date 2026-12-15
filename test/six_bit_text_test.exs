@@ -151,7 +151,25 @@ defmodule ExAIS.SixBitTextTest do
 
       assert {:ok, %{name: "SEASTAR"}} = Ais.parse(payload, fill)
       assert {:ok, %{name: "SEASTAR"}} = Ais.parse(payload, fill, @all, text_padding: :join)
-      assert {:ok, %{name: "SEASTAR"}} = Ais.parse(payload, fill, @all, text_padding: :bogus)
+    end
+  end
+
+  describe "an unknown text_padding" do
+    test "raises instead of falling back to :join" do
+      {payload, fill} =
+        AisBits.build([{6, 24}, {2, 0}, {30, 227_006_920}, {2, 0}] ++ text_fields("SEA@STAR", 20))
+
+      for mode <- [:bogus, :ends, "end", nil] do
+        assert_raise ArgumentError, ~r/text_padding/, fn ->
+          Ais.parse(payload, fill, @all, text_padding: mode)
+        end
+      end
+    end
+
+    test "raises even when the payload would not decode" do
+      assert_raise ArgumentError, ~r/text_padding/, fn ->
+        Ais.parse("", 0, @all, text_padding: :bogus)
+      end
     end
   end
 
@@ -260,6 +278,17 @@ defmodule ExAIS.SixBitTextTest do
       assert name.(state) == "SEASTAR"
       assert name.(Map.put(state, :text_padding, :join)) == "SEASTAR"
       assert name.(Map.put(state, :text_padding, :end)) == "SEA"
+    end
+
+    test "raises for an unknown text_padding rather than dropping every line" do
+      {payload, fill} =
+        AisBits.build([{6, 24}, {2, 0}, {30, 227_006_920}, {2, 0}] ++ text_fields("SEA@STAR", 20))
+
+      state = %{groups: %{}, latest: DateTime.from_unix!(0), text_padding: :bogus}
+
+      assert_raise ArgumentError, ~r/text_padding/, fn ->
+        ExAIS.Decoder.decode_messages([tagged_line(payload, fill)], state, @all)
+      end
     end
   end
 end

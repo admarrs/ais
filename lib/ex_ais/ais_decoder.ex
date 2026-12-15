@@ -79,6 +79,7 @@ defmodule ExAIS.Decoder do
   Set `text_padding: :end` to end names, call signs and destinations at the first `@` instead of
   joining the pieces around it (`HAN KANG NO3@@@@@@B-` is then `HAN KANG NO3`, not
   `HAN KANG NO3B-`). See `ExAIS.Data.Ais.parse/4`. The default, `:join`, keeps the current output.
+  Any other value raises `ArgumentError`, so the decoder does not start.
 
   Example:
 
@@ -152,6 +153,7 @@ defmodule ExAIS.Decoder do
 
   def init(state) do
     Logger.info("Ais Decoder init #{inspect(state)}")
+    Ais.text_padding!(Map.get(state, :text_padding, :join))
 
     {:ok, state}
   end
@@ -272,7 +274,11 @@ defmodule ExAIS.Decoder do
   """
   def decode_messages(msgs, state, msg_types) do
     msgs = if state[:bare_sentences], do: elem(stamp_bare_sentences(msgs), 0), else: msgs
-    opts = [strict: state[:strict] == true, text_padding: state[:text_padding]]
+
+    opts = [
+      strict: state[:strict] == true,
+      text_padding: Ais.text_padding!(Map.get(state, :text_padding, :join))
+    ]
 
     {decoded, %{groups: groups, latest: latest}} =
       Enum.map_reduce(msgs, %{groups: state[:groups], latest: state[:latest]}, fn m, acc ->

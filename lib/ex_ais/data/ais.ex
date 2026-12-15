@@ -110,12 +110,13 @@ defmodule ExAIS.Data.Ais do
       becomes `HAN KANG NO3`; padding on the left (`@@K780A`) is still skipped. The type 21 name
       extension follows the same rule. The free text of types 12 and 14 and the type 24 vendor
       id (which ends in a binary model and serial number) are not padding and are never affected.
+      Any other value raises `ArgumentError`.
   """
   @spec parse(binary() | charlist(), non_neg_integer() | binary(), [non_neg_integer()], keyword()) ::
           {:invalid, %{}} | {:ok, any()}
   def parse(payload, padding, msg_types \\ @all_msg_types, opts \\ []) do
     strict? = Keyword.get(opts, :strict, false) == true
-    text_padding = if Keyword.get(opts, :text_padding) == :end, do: :end, else: :join
+    text_padding = text_padding!(Keyword.get(opts, :text_padding, :join))
 
     with true <- not strict? or armoured?(payload),
          <<msg_type::6, tail::bitstring>> <-
@@ -130,6 +131,17 @@ defmodule ExAIS.Data.Ais do
     else
       _ -> {:invalid, %{}}
     end
+  end
+
+  @doc """
+  Returns `mode` if it is a valid `:text_padding` option (`:join` or `:end`), and raises
+  `ArgumentError` otherwise.
+  """
+  @spec text_padding!(term()) :: :join | :end
+  def text_padding!(mode) when mode in [:join, :end], do: mode
+
+  def text_padding!(mode) do
+    raise ArgumentError, "unknown :text_padding #{inspect(mode)}, expected :join or :end"
   end
 
   # The shortest message each type can be, in bits, from ITU-R M.1371-6 Annex 8: the "Number of
@@ -367,7 +379,7 @@ defmodule ExAIS.Data.Ais do
     <<repeat_indicator::2, mmsi::30, sequence_number::2, destination_id::30, retransmit_flag::1,
       spare::1, dac::10, fi::6, data::bitstring>> = payload
 
-    application_data_map = ExAIS.Data.Decoders.Type6.decode(dac, fi, data)
+    application_data_map = Decoders.Type6.decode(dac, fi, data)
 
     %{
       application_data: data,

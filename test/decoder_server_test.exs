@@ -115,6 +115,27 @@ defmodule ExAIS.DecoderServerTest do
       assert groups == %{}
       assert latest == ~U[1970-01-01 00:00:00Z]
     end
+
+    test "refuses to start with an unknown text_padding", %{supervisor: supervisor} do
+      opts = %{
+        name: :"decoder_#{System.unique_integer([:positive])}",
+        batch_size: 100,
+        processor: self(),
+        supervisor: supervisor,
+        text_padding: :bogus
+      }
+
+      capture_log(fn ->
+        assert {:error, {{%ArgumentError{message: message}, _stack}, _child}} =
+                 start_supervised(%{
+                   id: :bad_decoder,
+                   start: {Decoder, :start_link, [opts]},
+                   restart: :temporary
+                 })
+
+        assert message =~ "text_padding"
+      end)
+    end
   end
 
   describe "decoding" do
