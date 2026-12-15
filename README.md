@@ -30,7 +30,7 @@ Add `exais` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:exais, "~> 0.3.0"}
+    {:exais, "~> 0.4.0"}
   ]
 end
 ```
