@@ -103,7 +103,7 @@ defmodule ExAIS.Decoder do
   alias ExAIS.Data.Fragments
   alias ExAIS.Data.NMEA
 
-  @regex ~r/^\\[A-Za-z]:[^\\,*]+(?:,[A-Za-z]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AI|AB|BS|AN)VD[MO]),[^
+  @regex ~r/^\\[A-Za-z]:[^\\,*]+(?:,[A-Za-z]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AB|AD|AI|AN|AR|AS|AT|AX|BS|SA)VD[MO]),[^
   *]+\*[A-Fa-f0-9]{2}$/
 
   # How far, in microseconds, bare line stamps may run ahead of the clock
@@ -328,7 +328,7 @@ defmodule ExAIS.Decoder do
   end
 
   defp normalize_parts(parts) do
-    if Regex.match?(~r/!(?:AI|AB|BS|AN)VD[MO]/, Enum.at(parts, 0, "")) do
+    if Regex.match?(~r/!(?:AB|AD|AI|AN|AR|AS|AT|AX|BS|SA)VD[MO]/, Enum.at(parts, 0, "")) do
       Enum.drop(parts, 1)
     else
       parts

@@ -29,9 +29,13 @@ defmodule ExAIS.Data.NMEA do
     end
   end
 
-  # Decode !AIVDM, !BSVDM, and !ANVDM/!ANVDO messages (AIS / AtoN)
+  # Decode VDM and VDO sentences from every AIS talker of IEC 61162-1: AB (independent base station),
+  # AD (dependent base station), AI (mobile station), AN (aid to navigation), AR (receiving station),
+  # AS (limited base station), AT (transmitting station), AX (simplex repeater), BS (base
+  # station) and SA (physical shore station).
   defp decode(talker, formatter, values)
-       when talker in ["!AI", "!AB", "!BS", "!AN"] and formatter in ["VDM", "VDO"] do
+       when talker in ["!AB", "!AD", "!AI", "!AN", "!AR", "!AS", "!AT", "!AX", "!BS", "!SA"] and
+              formatter in ["VDM", "VDO"] do
     keys = [
       :talker,
       :formatter,
