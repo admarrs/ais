@@ -106,6 +106,30 @@ defmodule ExAIS.Decoder do
   @regex ~r/^\\[A-Za-z]:[^\\,*]+(?:,[A-Za-z]:[^\\,*]+)*\*[A-Fa-f0-9]{2}\\!((?:AB|AD|AI|AN|AR|AS|AT|AX|BS|SA)VD[MO]),[^
   *]+\*[A-Fa-f0-9]{2}$/
 
+  # Fields some receivers add after the checksum (`*5B,s36310,d-081,T59.01777335`, receiver
+  # metadata that is not part of the message). A suffix that could start another sentence or tag
+  # block (`!`, `$`, a backslash, `*`) is not accepted, so two sentences on one line are still
+  # dropped, not half decoded.
+  @trailing_fields ~r/^(.*\*[A-Fa-f0-9]{2}),[^*!$\\\r\n]*$/s
+
+  # The sentence of a line, or `nil`. A line that fits the pattern is matched as it is. One that
+  # does not, and starts like a tagged line (the pattern needs the leading backslash), is retried
+  # without fields after its checksum, so a normal line pays nothing and a garbage line almost
+  # nothing.
+  defp match_sentence(msg) do
+    case Regex.run(@regex, msg) do
+      nil -> retry_without_trailing_fields(msg)
+      matched -> matched
+    end
+  end
+
+  defp retry_without_trailing_fields(<<"\\", _::binary>> = msg) do
+    with [head] <- Regex.run(@trailing_fields, msg, capture: :all_but_first),
+         do: Regex.run(@regex, head)
+  end
+
+  defp retry_without_trailing_fields(_msg), do: nil
+
   # How far, in microseconds, bare line stamps may run ahead of the clock
   @max_stamp_lead 10_000_000
 
@@ -280,8 +304,7 @@ defmodule ExAIS.Decoder do
   def decode_message(msg, %{groups: groups, latest: latest}, msg_types, opts \\ []) do
     msg = trim_line_end(msg)
 
-    with true <- Regex.match?(@regex, msg),
-         [sentence | _] <- Regex.run(@regex, msg),
+    with [sentence | _] <- match_sentence(msg),
          {:ok, parts} when parts != [] <- check_sum(sentence) do
       process_sentence_parts(parts, groups, latest, msg_types, opts)
     else
